@@ -12,7 +12,7 @@ permissions:
 jobs:
   build:
     runs-on: macos-15
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
     steps:
@@ -100,7 +100,7 @@ jobs:
             -only-testing:SteadyUITests/SteadyUITests/testAccessibilityAudit \
             CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= test > a11y.log 2>&1 || rc=$?
           echo "=== A11Y_AUDIT_REPORT (full log, filtered) ==="
-          grep -E "A11Y_AUDIT_SCREEN|A11Y_ISSUE|A11Y_AUDIT_TOTAL" a11y.log || echo "A11Y: no audit markers found"
+          grep -E "A11Y_AUDIT_SCREEN|A11Y_ISSUE|A11Y_AUDIT_TOTAL|A11Y_RECHECK" a11y.log || echo "A11Y: no audit markers found"
           echo "=== A11Y_TESTS_SUMMARY ==="
           grep -E "error: |XCTAssert|failed \(|Test Case .*(passed|failed|skipped)|Executed [0-9]+ test|TEST (SUCCEEDED|FAILED)" a11y.log || true
           echo "=== A11Y_TAIL ==="

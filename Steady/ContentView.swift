@@ -19,9 +19,10 @@ enum Palette {
 
 struct SectionHeader: View {
     let title: String
-    init(_ title: String) { self.title = title }
+    var pointSize: CGFloat? = nil
+    init(_ title: String, pointSize: CGFloat? = nil) { self.title = title; self.pointSize = pointSize }
     var body: some View {
-        Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(Palette.secondaryText)
+        Text(title).font(pointSize.map { Font.system(size: $0, weight: .semibold) } ?? .subheadline.weight(.semibold)).foregroundStyle(Palette.secondaryText)
             .fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -567,6 +568,8 @@ struct RecordDetailView: View {
 struct EditorView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
+    // Scale from the editor's environment, outside Form's row typography.
+    @ScaledMetric(relativeTo: .body) private var explanatoryTextSize: CGFloat = 17
     let kind: RecordKind
     let existing: DemoRecord?
     @State private var title: String
@@ -583,8 +586,8 @@ struct EditorView: View {
         NavigationStack {
             Form {
                 Section(secondary: kind.title) {
-                    TextField("Short title", text: $title).accessibilityLabel("Entry title").accessibilityIdentifier("entryTitle")
-                    TextField("What did you notice?", text: $bodyText, axis: .vertical).lineLimit(4...10).accessibilityIdentifier("entryBody")
+                    TextField("Short title", text: $title, prompt: Text("Short title").foregroundStyle(Palette.secondaryText)).accessibilityLabel("Entry title").accessibilityIdentifier("entryTitle")
+                    TextField("What did you notice?", text: $bodyText, prompt: Text("What did you notice?").foregroundStyle(Palette.secondaryText), axis: .vertical).lineLimit(4...10).accessibilityIdentifier("entryBody")
                     Text("\(title.count)/100 title · \(bodyText.count)/3,000 note").font(.caption).foregroundStyle(Palette.secondaryText)
                 }
                 if kind == .symptoms {
@@ -593,7 +596,7 @@ struct EditorView: View {
                             Text("\(severity) of 5").font(.body).fixedSize(horizontal: false, vertical: true)
                         }.accessibilityIdentifier("intensityStepper")
                         Text("1 = mild · 5 = intense. This is a personal description, not a medical score.")
-                            .font(.body).foregroundStyle(Palette.secondaryText).fixedSize(horizontal: false, vertical: true)
+                            .font(.system(size: explanatoryTextSize)).foregroundStyle(Palette.secondaryText).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("intensityExplanation")
                     }
                 }
                 Section { Text("Demo entries stay on this device.").font(.footnote).foregroundStyle(Palette.secondaryText) }
@@ -730,6 +733,7 @@ private struct PDFPreview: UIViewRepresentable {
 struct SharingView: View {
     @EnvironmentObject private var store: AppStore
     @State private var reset = false
+    @ScaledMetric(relativeTo: .subheadline) private var roleHeaderSize: CGFloat = 15
     var body: some View {
         List {
             Section {
@@ -738,7 +742,7 @@ struct SharingView: View {
             }
             if store.role == .survivor {
                 ForEach(DemoRole.allCases.filter { $0 != .survivor }) { target in
-                    Section(secondary: target.title) {
+                    Section {
                         ForEach(RecordKind.allCases) { kind in
                             DisclosureGroup {
                                 ForEach(DemoAction.allCases) { action in
@@ -748,7 +752,7 @@ struct SharingView: View {
                                 }
                             } label: { Text(kind.title).accessibilityIdentifier("disclosure-\(target.rawValue)-\(kind.rawValue)") }
                         }
-                    }
+                    } header: { SectionHeader(target.title, pointSize: roleHeaderSize).accessibilityIdentifier("sharingRoleHeader-\(target.rawValue)") }
                 }
                 Section(secondary: "Start again") {
                     Button("Reset demo", role: .destructive) { reset = true }.foregroundStyle(Palette.destructive).accessibilityIdentifier("resetDemo")

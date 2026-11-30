@@ -349,7 +349,57 @@ final class SteadyUITests: XCTestCase {
 
     // MARK: Accessibility audit
 
+    func testEditorExplanationAndSharingHeaderGrowWithDynamicType() {
+        launch()
+        app.buttons["primaryAddButton"].tap()
+        let explanation = app.staticTexts["intensityExplanation"].firstMatch
+        scrollFullyIntoView(explanation)
+        let normalExplanationHeight = explanation.frame.height
+        app.buttons["Cancel"].tap()
+        openTab("Control")
+        let header = app.staticTexts["sharingRoleHeader-clinician"].firstMatch
+        scrollFullyIntoView(header)
+        let normalHeaderHeight = header.frame.height
+
+        launch(extraArguments: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"])
+        scrollFullyIntoView(app.buttons["primaryAddButton"])
+        app.buttons["primaryAddButton"].tap()
+        scrollFullyIntoView(explanation)
+        XCTAssertGreaterThan(explanation.frame.height, normalExplanationHeight, "Intensity explanation must grow at accessibility text sizes")
+        shot("editor-explanation-accessibility-xl")
+        app.buttons["Cancel"].tap()
+        openTab("Control")
+        scrollFullyIntoView(header)
+        XCTAssertGreaterThan(header.frame.height, normalHeaderHeight, "Role header must grow at accessibility text sizes")
+        shot("sharing-header-accessibility-xl")
+    }
+
     private var auditIssues: [String] = []
+    private var contrastRechecks: [String: XCUIElement] = [:]
+    private var verifiedContrast: Set<String> = []
+
+    private func contrastKey(_ element: XCUIElement) -> String {
+        "\(element.elementType.rawValue)|\(element.identifier)|\(element.label)"
+    }
+
+    private func readingViewport() -> CGRect {
+        var area = app.windows.firstMatch.frame
+        let navigation = app.navigationBars.firstMatch
+        if navigation.exists && navigation.isHittable {
+            let top = navigation.frame.maxY
+            area.size.height -= max(0, top - area.minY)
+            area.origin.y = max(area.minY, top)
+        }
+        let tabs = app.tabBars.firstMatch
+        if tabs.exists && tabs.buttons.firstMatch.exists && tabs.buttons.firstMatch.isHittable {
+            area.size.height = min(area.maxY, tabs.frame.minY) - area.minY
+        }
+        return area
+    }
+
+    private func fullyVisible(_ element: XCUIElement) -> Bool {
+        element.exists && element.isHittable && !element.frame.isEmpty && readingViewport().contains(element.frame)
+    }
 
     /// Runs the system accessibility audit on the current screen. Every issue is printed with the
     /// stable marker A11Y_ISSUE (screen, type, compact description, element) so it appears in CI logs.
@@ -358,8 +408,11 @@ final class SteadyUITests: XCTestCase {
     @available(iOS 17.0, *)
     private func auditCurrentScreen(_ name: String) throws {
         var count = 0
+        let candidates = Set(contrastRechecks.filter { fullyVisible($0.value) }.map { $0.key })
+        var contrastFailures: Set<String> = []
         shot("audit-\(name)")
         print("A11Y_AUDIT_SCREEN begin \(name)")
+        do {
         try app.performAccessibilityAudit { issue in
             let element = issue.element.map { String(describing: $0).replacingOccurrences(of: "\n", with: " ") } ?? "none"
             // Narrow filter for Dynamic Type findings on controls owned by the system, which UIKit caps and the app cannot scale:
@@ -372,8 +425,32 @@ final class SteadyUITests: XCTestCase {
             count += 1
             let line = "A11Y_ISSUE screen=\(name) type=\(issue.auditType.rawValue) compact=\(issue.compactDescription) detail=\(issue.detailedDescription) element=\(element)"
             print(line)
+            if issue.auditType == .contrast, let target = issue.element {
+                let key = self.contrastKey(target)
+                contrastFailures.insert(key)
+                // The audit also visits text outside the readable scroll viewport.
+                // Do not dismiss it: require a clean full audit of the exact same
+                // identified element while fully visible, or fail at the end.
+                if !self.fullyVisible(target), !target.label.isEmpty || !target.identifier.isEmpty {
+                    let query = self.app.descendants(matching: target.elementType)
+                    let identified = target.identifier.isEmpty ? query : query.matching(identifier: target.identifier)
+                    self.contrastRechecks[key] = identified.matching(NSPredicate(format: "label == %@", target.label)).firstMatch
+                    print("A11Y_RECHECK_REQUIRED screen=\(name) key=\(key) frame=\(target.frame) viewport=\(self.readingViewport())")
+                    return true
+                }
+            }
             self.auditIssues.append(line)
             return true
+        }
+        // A recheck is successful only after the full system audit completed
+        // without a contrast finding for that fully visible element.
+        for key in candidates.subtracting(contrastFailures) {
+            verifiedContrast.insert(key)
+            print("A11Y_RECHECK_PASS screen=\(name) key=\(key)")
+        }
+        } catch {
+            let line = "A11Y_ISSUE screen=\(name) audit-error=\(error.localizedDescription)"
+            print(line); auditIssues.append(line); count += 1
         }
         print("A11Y_AUDIT_SCREEN end \(name) issues=\(count)")
     }
@@ -396,6 +473,7 @@ final class SteadyUITests: XCTestCase {
 
         // Editor sheet (survivor, symptoms).
         scrollFullyIntoView(app.buttons["primaryAddButton"])
+        try auditCurrentScreen("today-survivor-primary")
         app.buttons["primaryAddButton"].tap()
         XCTAssertTrue(app.textFields["entryTitle"].waitForExistence(timeout: 10), "Editor did not open")
         try auditCurrentScreen("editor-sheet")
@@ -431,7 +509,14 @@ final class SteadyUITests: XCTestCase {
         try auditCurrentScreen("today-caregiver")
         scrollFullyIntoView(app.buttons["suggestBreak"])
         try auditCurrentScreen("today-caregiver-break")
+        scrollFullyIntoView(app.buttons["primaryAddButton"])
+        try auditCurrentScreen("today-caregiver-primary")
 
+        let unresolved = Set(contrastRechecks.keys).subtracting(verifiedContrast)
+        for key in unresolved {
+            auditIssues.append("Contrast finding never passed a fully visible re-audit: \(key)")
+        }
+        print("A11Y_RECHECK_TOTAL verified=\(verifiedContrast.count) unresolved=\(unresolved.count)")
         print("A11Y_AUDIT_TOTAL issues=\(auditIssues.count)")
         if !auditIssues.isEmpty {
             XCTFail("Accessibility audit found \(auditIssues.count) issue(s):\n" + auditIssues.joined(separator: "\n"))
@@ -441,12 +526,11 @@ final class SteadyUITests: XCTestCase {
     /// Audit controls fully inside the readable viewport as well as the initial screen.
     /// Content behind a translucent system bar is not a foreground/background color pair.
     private func scrollFullyIntoView(_ element: XCUIElement) {
-        XCTAssertTrue(element.waitForExistence(timeout: 10))
         for _ in 0..<8 {
-            let top = app.navigationBars.firstMatch.frame.maxY
-            let bottom = app.tabBars.firstMatch.frame.minY
-            if element.isHittable && element.frame.minY >= top && element.frame.maxY <= bottom { return }
-            if element.frame.minY < top { app.swipeDown() } else { app.swipeUp() }
+            if fullyVisible(element) { return }
+            // List creates offscreen rows lazily: existence is checked after scrolling.
+            if element.exists && element.frame.minY < readingViewport().minY { app.swipeDown() }
+            else { app.swipeUp() }
         }
         XCTFail("Control did not become fully visible: \(element)")
     }
