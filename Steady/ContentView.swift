@@ -9,6 +9,12 @@ enum Palette {
     static let surface = Color(uiColor: .secondarySystemGroupedBackground)
     // Accessible secondary text (>= 7:1 on both grouped surfaces, light and dark). Replaces .secondary.
     static let secondaryText = Color("SecondaryText")
+    // Keep destructive actions red, with AA contrast for body-size labels.
+    static let destructive = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 1, green: 0.55, blue: 0.55, alpha: 1)
+            : UIColor(red: 0.70, green: 0.12, blue: 0.16, alpha: 1)
+    })
 }
 
 struct SectionHeader: View {
@@ -43,6 +49,7 @@ struct ContentView: View {
             previewingDemo = true
         }
         .fullScreenCover(isPresented: $previewingDemo) {
+            Group {
             if let error = store.loadFailure {
                 NavigationStack {
                     RecoveryView(message: error)
@@ -59,8 +66,21 @@ struct ContentView: View {
                 .id(store.role)
                 .sheet(isPresented: feelingSheet(inDemo: true)) { FeelingRatingView() }
             }
+            }
+            .alert(item: notice(inDemo: true), content: noticeAlert)
         }
         .sheet(isPresented: feelingSheet(inDemo: false)) { FeelingRatingView() }
+        .alert(item: notice(inDemo: false), content: noticeAlert)
+    }
+
+    // A presenting view cannot display an alert above its full-screen cover.
+    // Only the visible host observes the notice, avoiding competing presenters.
+    private func notice(inDemo: Bool) -> Binding<AppNotice?> {
+        Binding(get: { previewingDemo == inDemo ? store.notice : nil },
+                set: { if previewingDemo == inDemo { store.notice = $0 } })
+    }
+    private func noticeAlert(_ notice: AppNotice) -> Alert {
+        Alert(title: Text(notice.title), message: Text(notice.message), dismissButton: .default(Text("OK")))
     }
 
     /// A tapped reminder shows the rating screen on top of whichever screen is visible.
@@ -172,13 +192,13 @@ struct HomeView: View {
                         Button(sending ? "Saving…" : "Suggest a check-in") {
                             sending = true
                             Task { await store.requestCheckIn(withNotification: notify); sending = false }
-                        }.buttonStyle(PrimaryButtonStyle()).disabled(sending)
+                        }.buttonStyle(PrimaryButtonStyle()).disabled(sending).accessibilityIdentifier("suggestCheckIn")
                         Divider()
                         Text("Noticed a possible symptom? Send a supportive prompt to consider taking a break. This is not a diagnosis and does not predict overload.").font(.subheadline)
                         Button(sending ? "Saving…" : "Suggest taking a break") {
                             sending = true
                             Task { await store.requestCheckIn(withNotification: notify, symptomBreak: true); sending = false }
-                        }.buttonStyle(PrimaryButtonStyle()).disabled(sending)
+                        }.buttonStyle(PrimaryButtonStyle()).disabled(sending).accessibilityIdentifier("suggestBreak")
                     }
                 }
                 Card {
@@ -186,7 +206,7 @@ struct HomeView: View {
                     Text("The survivor controls history access and contributions separately. A caregiver can add observations without seeing symptom history.")
                 }
             }.padding(20)
-        }.background(Palette.background).navigationTitle("Today").navigationBarTitleDisplayMode(.inline)
+        }.clipped().background(Palette.background).navigationTitle("Today").navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $editor) { EditorView(kind: store.role.contribution, existing: nil) }
     }
     private var roleDescription: String {
@@ -442,7 +462,12 @@ struct JournalView: View {
                 Picker("Entry type", selection: $kind) {
                     ForEach(RecordKind.allCases.filter { $0 != .attachments }) { Text($0.title).tag($0) }
                 }.pickerStyle(.menu).accessibilityIdentifier("entryTypePicker")
-                if store.can(kind, .add) { Button { editor = true } label: { Label("Add entry", systemImage: "plus.circle.fill").fixedSize(horizontal: false, vertical: true) } }
+                if store.can(kind, .add) { Button { editor = true } label: {
+                    HStack(alignment: .firstTextBaseline) {
+                        Image(systemName: "plus.circle.fill").accessibilityHidden(true)
+                        Text("Add entry").fixedSize(horizontal: false, vertical: true)
+                    }.frame(minHeight: 44, alignment: .leading)
+                }.accessibilityIdentifier("addJournalEntry") }
             }
             if !store.can(kind, .read) {
                 Section {
@@ -544,8 +569,11 @@ struct EditorView: View {
                 }
                 if kind == .symptoms {
                     Section(secondary: "Self-reported intensity") {
-                        Stepper("\(severity) of 5", value: $severity, in: 1...5).accessibilityIdentifier("intensityStepper")
-                        Text("1 = mild · 5 = intense. This is a personal description, not a medical score.").font(.footnote).foregroundStyle(Palette.secondaryText)
+                        Stepper(value: $severity, in: 1...5) {
+                            Text("\(severity) of 5").font(.body).fixedSize(horizontal: false, vertical: true)
+                        }.accessibilityIdentifier("intensityStepper")
+                        Text("1 = mild · 5 = intense. This is a personal description, not a medical score.")
+                            .font(.body).foregroundStyle(Palette.secondaryText).fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 Section { Text("Demo entries stay on this device.").font(.footnote).foregroundStyle(Palette.secondaryText) }
@@ -557,10 +585,14 @@ struct EditorView: View {
                         Button("Save") {
                             do { try store.save(kind, existing: existing, title: title.trimmingCharacters(in: .whitespacesAndNewlines), body: bodyText, severity: kind == .symptoms ? severity : nil); dismiss() }
                             catch { errorMessage = error.localizedDescription }
-                        }.disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || title.count > 100 || bodyText.count > 3000).accessibilityIdentifier("saveEntry")
+                        }.foregroundStyle(canSave ? Color.accentColor : Palette.secondaryText)
+                            .disabled(!canSave).accessibilityIdentifier("saveEntry")
                     }
                 }
         }
+    }
+    private var canSave: Bool {
+        !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && title.count <= 100 && bodyText.count <= 3000
     }
 }
 
@@ -576,7 +608,12 @@ struct FilesView: View {
         List {
             Section {
                 Text("Preview the sample MRI illustration or import a PDF, PNG or JPEG up to 15 MB.").font(.subheadline)
-                if store.can(.attachments, .add) { Button { importing = true } label: { Label("Import a file", systemImage: "plus.circle").fixedSize(horizontal: false, vertical: true) }.accessibilityIdentifier("importFile") }
+                if store.can(.attachments, .add) { Button { importing = true } label: {
+                    HStack(alignment: .firstTextBaseline) {
+                        Image(systemName: "plus.circle").accessibilityHidden(true)
+                        Text("Import a file").fixedSize(horizontal: false, vertical: true)
+                    }.frame(minHeight: 44, alignment: .leading)
+                }.accessibilityIdentifier("importFile") }
             }
             if !store.can(.attachments, .read) {
                 Section { Label("Files are private to this role", systemImage: "lock"); Text("Importing, if enabled, does not grant access to existing files.") }
@@ -592,7 +629,7 @@ struct FilesView: View {
                             let actions = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 24))
                             actions {
                                 if store.can(.attachments, .edit) { Button("Edit details") { editing = file }.frame(minWidth: 44, minHeight: 44, alignment: .leading).contentShape(Rectangle()) }
-                                if store.can(.attachments, .delete) { Button("Delete", role: .destructive) { deleting = file }.frame(minWidth: 44, minHeight: 44, alignment: .leading).contentShape(Rectangle()) }
+                                if store.can(.attachments, .delete) { Button("Delete", role: .destructive) { deleting = file }.foregroundStyle(Palette.destructive).frame(minWidth: 44, minHeight: 44, alignment: .leading).contentShape(Rectangle()) }
                             }.font(.body)
                         }.padding(.vertical, 5).buttonStyle(.borderless)
                     }
@@ -681,7 +718,7 @@ struct SharingView: View {
             }
             if store.role == .survivor {
                 ForEach(DemoRole.allCases.filter { $0 != .survivor }) { target in
-                    Section(target.title) {
+                    Section(secondary: target.title) {
                         ForEach(RecordKind.allCases) { kind in
                             DisclosureGroup {
                                 ForEach(DemoAction.allCases) { action in
@@ -694,7 +731,7 @@ struct SharingView: View {
                     }
                 }
                 Section(secondary: "Start again") {
-                    Button("Reset demo", role: .destructive) { reset = true }.accessibilityIdentifier("resetDemo")
+                    Button("Reset demo", role: .destructive) { reset = true }.foregroundStyle(Palette.destructive).accessibilityIdentifier("resetDemo")
                     Text("Restores example entries and default permissions, removes imported files, and clears the local check-in and notification.").font(.footnote).foregroundStyle(Palette.secondaryText)
                 }
             } else {
@@ -704,9 +741,9 @@ struct SharingView: View {
                 Text("No accounts, backend, sensor prediction, real patient data, or cross-device messaging. This switcher demonstrates permissions; it does not authenticate anyone who holds the phone.")
                 Text("Data is saved locally with iOS file protection and excluded from app backup. This is a prototype, not a production medical record or privacy system.").font(.footnote).foregroundStyle(Palette.secondaryText)
             }
-        }.navigationTitle("Your control")
+        }.clipped().navigationTitle("Your control")
             .confirmationDialog("Reset all demo data on this device?", isPresented: $reset, titleVisibility: .visible) {
-                Button("Reset demo", role: .destructive) { do { try store.reset() } catch { store.report(error) } }
+                Button("Reset demo", role: .destructive) { do { try store.reset() } catch { store.report(error) } }.accessibilityIdentifier("confirmResetDemo")
             }
     }
     private func binding(_ target: DemoRole, _ kind: RecordKind, _ action: DemoAction) -> Binding<Bool> {

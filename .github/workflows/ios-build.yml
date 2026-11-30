@@ -164,6 +164,7 @@ jobs:
             uishots/
             test.log
             UITests.xcresult
+            A11yAudit.xcresult
             uitest.log
             a11y.log
             run-on-mac.log

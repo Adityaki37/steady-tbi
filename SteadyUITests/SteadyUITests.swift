@@ -272,18 +272,23 @@ final class SteadyUITests: XCTestCase {
         shot("08-caregiver-history-private")
         // Suggest a check-in and a break; the survivor sees the card and can dismiss it.
         openTab("Today")
-        let suggest = app.buttons["Suggest a check-in"]
+        let suggest = app.buttons["suggestCheckIn"]
         scrollUntilHittable(suggest)
         suggest.tap()
         // The app confirms with a modal alert that covers the Today screen until dismissed.
         dismissAlert(expectingTitle: "Check-in saved", screenshot: "09a-caregiver-checkin-saved")
-        let breakButton = app.buttons["Suggest taking a break"]
+        // Verify the general prompt before the break prompt replaces it.
+        switchRole("Survivor")
+        XCTAssertTrue(element(containing: "Your demo caregiver suggested a check-in.").waitForExistence(timeout: 10), "General check-in was not saved")
+        switchRole("Caregiver")
+        let breakButton = app.buttons["suggestBreak"]
         scrollUntilHittable(breakButton)
         breakButton.tap()
         dismissAlert(expectingTitle: "Prompt saved", screenshot: "09-caregiver-suggested")
         switchRole("Survivor")
         let card = element(containing: "A gentle check-in")
         XCTAssertTrue(card.waitForExistence(timeout: 10), "Survivor should see the check-in card")
+        XCTAssertTrue(element(containing: "Your demo caregiver noticed a possible symptom").waitForExistence(timeout: 10), "Break prompt was not saved")
         shot("10-survivor-checkin-card")
         let dismiss = app.buttons["Dismiss check-in"]
         scrollUntilHittable(dismiss)
@@ -321,9 +326,12 @@ final class SteadyUITests: XCTestCase {
         let reset = app.buttons["resetDemo"]
         scrollUntilHittable(reset)
         reset.tap()
-        let confirm = app.buttons["Reset demo"]
+        let dialog = app.sheets["Reset all demo data on this device?"]
+        XCTAssertTrue(dialog.waitForExistence(timeout: 10), "Reset confirmation sheet missing")
+        let confirm = dialog.buttons["Reset demo"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 10))
         confirm.tap()
+        XCTAssertTrue(waitForDisappearance(dialog), "Reset confirmation did not close")
         openTab("Journal")
         XCTAssertTrue(element(containing: "Noise felt tiring").waitForExistence(timeout: 10), "Seed entry not restored")
         XCTAssertFalse(element(containing: "Temporary entry").exists, "Added entry survived reset")
@@ -348,6 +356,7 @@ final class SteadyUITests: XCTestCase {
     @available(iOS 17.0, *)
     private func auditCurrentScreen(_ name: String) throws {
         var count = 0
+        shot("audit-\(name)")
         print("A11Y_AUDIT_SCREEN begin \(name)")
         try app.performAccessibilityAudit { issue in
             let element = issue.element.map { String(describing: $0).replacingOccurrences(of: "\n", with: " ") } ?? "none"
@@ -380,8 +389,11 @@ final class SteadyUITests: XCTestCase {
         guard #available(iOS 17.0, *) else { throw XCTSkip("performAccessibilityAudit needs iOS 17 or later") }
         launch()
         try auditCurrentScreen("today-survivor")
+        scrollFullyIntoView(app.buttons["openClinicianSummary"])
+        try auditCurrentScreen("today-survivor-summary")
 
         // Editor sheet (survivor, symptoms).
+        scrollFullyIntoView(app.buttons["primaryAddButton"])
         app.buttons["primaryAddButton"].tap()
         XCTAssertTrue(app.textFields["entryTitle"].waitForExistence(timeout: 10), "Editor did not open")
         try auditCurrentScreen("editor-sheet")
@@ -408,16 +420,33 @@ final class SteadyUITests: XCTestCase {
         openTab("Control")
         XCTAssertTrue(app.staticTexts["The survivor stays in control"].waitForExistence(timeout: 10))
         try auditCurrentScreen("control")
+        scrollFullyIntoView(app.buttons["resetDemo"])
+        try auditCurrentScreen("control-reset")
 
         openTab("Today")
         switchRole("Caregiver")
         XCTAssertTrue(app.buttons["Suggest a check-in"].waitForExistence(timeout: 10), "Caregiver Today did not appear")
         try auditCurrentScreen("today-caregiver")
+        scrollFullyIntoView(app.buttons["suggestBreak"])
+        try auditCurrentScreen("today-caregiver-break")
 
         print("A11Y_AUDIT_TOTAL issues=\(auditIssues.count)")
         if !auditIssues.isEmpty {
             XCTFail("Accessibility audit found \(auditIssues.count) issue(s):\n" + auditIssues.joined(separator: "\n"))
         }
+    }
+
+    /// Audit controls fully inside the readable viewport as well as the initial screen.
+    /// Content behind a translucent system bar is not a foreground/background color pair.
+    private func scrollFullyIntoView(_ element: XCUIElement) {
+        XCTAssertTrue(element.waitForExistence(timeout: 10))
+        for _ in 0..<8 {
+            let top = app.navigationBars.firstMatch.frame.maxY
+            let bottom = app.tabBars.firstMatch.frame.minY
+            if element.isHittable && element.frame.minY >= top && element.frame.maxY <= bottom { return }
+            if element.frame.minY < top { app.swipeDown() } else { app.swipeUp() }
+        }
+        XCTFail("Control did not become fully visible: \(element)")
     }
 
     private func waitForDisappearance(_ element: XCUIElement, timeout: TimeInterval = 10) -> Bool {

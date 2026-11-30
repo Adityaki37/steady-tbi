@@ -1,5 +1,7 @@
 import XCTest
 import Foundation
+import UIKit
+import SwiftUI
 @testable import Steady
 
 private final class OfflineRegressionProtocol: URLProtocol {
@@ -80,6 +82,45 @@ private final class OfflineRegressionProtocol: URLProtocol {
 }
 
 final class CloudClientTests: XCTestCase {
+    @MainActor func testCaregiverCheckInSavesNoticeAndSurvivesStoreReopen() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let caregiver = AppStore(directoryOverride: directory)
+        XCTAssertNil(caregiver.loadFailure)
+        caregiver.role = .caregiver
+        await caregiver.requestCheckIn(withNotification: false)
+        XCTAssertEqual(caregiver.notice?.title, "Check-in saved")
+        let survivor = AppStore(directoryOverride: directory)
+        let general = try XCTUnwrap(survivor.checkIn())
+        XCTAssertTrue(general.contains("suggested a check-in"))
+        XCTAssertFalse(general.contains("possible symptom"))
+        await caregiver.requestCheckIn(withNotification: false, symptomBreak: true)
+        XCTAssertEqual(caregiver.notice?.title, "Prompt saved")
+        let reopened = AppStore(directoryOverride: directory)
+        XCTAssertTrue(try XCTUnwrap(reopened.checkIn()).contains("possible symptom"))
+        try reopened.dismissCheckIn()
+        XCTAssertNil(AppStore(directoryOverride: directory).checkIn())
+    }
+
+    @MainActor func testBodyTextColorsMeetContrastInLightAndDarkAppearances() throws {
+        func luminance(_ color: UIColor, _ traits: UITraitCollection) throws -> Double {
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            XCTAssertTrue(color.resolvedColor(with: traits).getRed(&r, green: &g, blue: &b, alpha: &a))
+            XCTAssertEqual(a, 1)
+            func linear(_ x: CGFloat) -> Double { let v = Double(x); return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+            return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        }
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            let traits = UITraitCollection(userInterfaceStyle: style)
+            for background in [UIColor.systemGroupedBackground, .secondarySystemGroupedBackground] {
+                for foreground in [UIColor(Palette.destructive), UIColor(Palette.secondaryText)] {
+                    let a = try luminance(foreground, traits), b = try luminance(background, traits)
+                    XCTAssertGreaterThanOrEqual((max(a,b) + 0.05) / (min(a,b) + 0.05), 4.5, "Body text contrast in \(style)")
+                }
+            }
+        }
+    }
+
     @MainActor func testSignOutAndSwitchingSurvivorsReadsEachAccountsOwnSetup() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [OfflineRegressionProtocol.self]
