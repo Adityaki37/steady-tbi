@@ -12,6 +12,46 @@ private final class MemoryPersistence: DemoPersistence {
 }
 
 final class DemoRepositoryTests: XCTestCase {
+    func testPhysicianDecodesAsClinicianAndEncodesCanonicalRole() throws {
+        XCTAssertEqual(DemoRole.allCases, [.survivor, .clinician, .caregiver])
+        XCTAssertEqual(try JSONDecoder().decode(DemoRole.self, from: Data("\"physician\"".utf8)), .clinician)
+        XCTAssertEqual(String(data: try JSONEncoder().encode(DemoRole.clinician), encoding: .utf8), "\"clinician\"")
+        XCTAssertThrowsError(try JSONDecoder().decode(DemoRole.self, from: Data("\"unknown\"".utf8)))
+    }
+
+    @MainActor func testLegacyPhysicianSaveMergesRestrictionsInEitherOrder() async throws {
+        for physicianFirst in [true, false] {
+            let memory = MemoryPersistence()
+            _ = try DemoRepository(persistence: memory)
+            var saved = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(memory.data)) as? [String: Any])
+            var permissions = try XCTUnwrap(saved["permissions"] as? [Any])
+            let clinicianIndex = try XCTUnwrap(permissions.indices.first { (permissions[$0] as? String) == "clinician" })
+            var clinical = try XCTUnwrap(permissions[clinicianIndex + 1] as? [Any])
+            var physician = clinical
+            let symptomsIndex = try XCTUnwrap(physician.indices.first { (physician[$0] as? String) == "symptoms" })
+            physician[symptomsIndex + 1] = ["read": false, "add": false, "edit": false, "delete": false]
+            let notesIndex = try XCTUnwrap(clinical.indices.first { (clinical[$0] as? String) == "notes" })
+            clinical[notesIndex + 1] = ["read": true, "add": false, "edit": true, "delete": true]
+            permissions[clinicianIndex + 1] = clinical
+            if physicianFirst { permissions.insert(contentsOf: ["physician", physician], at: 0) }
+            else { permissions.append(contentsOf: ["physician", physician]) }
+            saved["permissions"] = permissions
+            var records = try XCTUnwrap(saved["records"] as? [[String: Any]])
+            let noteIndex = try XCTUnwrap(records.indices.first { records[$0]["kind"] as? String == "notes" })
+            records[noteIndex]["author"] = "physician"
+            saved["records"] = records
+            memory.data = try JSONSerialization.data(withJSONObject: saved)
+            let repository = try DemoRepository(persistence: memory)
+            XCTAssertFalse(repository.can(.clinician, .symptoms, .read))
+            XCTAssertFalse(repository.can(.clinician, .notes, .add))
+            XCTAssertEqual(try repository.records(.clinician, .notes).first?.author, .clinician)
+            // A normal save rewrites only canonical roles; reopening retains grants.
+            try repository.setGrant(actor: .survivor, target: .caregiver, kind: .symptoms, action: .read, value: false)
+            XCTAssertFalse(String(data: try XCTUnwrap(memory.data), encoding: .utf8)!.contains("physician"))
+            XCTAssertFalse(try DemoRepository(persistence: memory).can(.clinician, .symptoms, .read))
+        }
+    }
+
     @MainActor func testPrivateActivityPersistenceAndRetry() async throws {
         let memory = MemoryPersistence()
         let original = try DemoRepository(persistence: memory)
@@ -40,7 +80,7 @@ final class DemoRepositoryTests: XCTestCase {
 
     @MainActor func testEveryPermissionCombination() async throws {
         var combinations = 0
-        for role in [DemoRole.caregiver, .clinician, .physician] {
+        for role in [DemoRole.caregiver, .clinician] {
             for kind in RecordKind.allCases {
                 for bits in 0..<16 {
                     let repository = try DemoRepository(persistence: MemoryPersistence())
@@ -70,7 +110,7 @@ final class DemoRepositoryTests: XCTestCase {
                 }
             }
         }
-        XCTAssertEqual(combinations, 192)
+        XCTAssertEqual(combinations, 128)
     }
 
     @MainActor func testCaregiverContributesWithNoHistoryRead() async throws {
@@ -85,7 +125,7 @@ final class DemoRepositoryTests: XCTestCase {
     @MainActor func testOnlySurvivorControlsPermissionsAndReset() async throws {
         let memory = MemoryPersistence()
         let repository = try DemoRepository(persistence: memory)
-        for role in [DemoRole.caregiver, .clinician, .physician] {
+        for role in [DemoRole.caregiver, .clinician] {
             XCTAssertThrowsError(try repository.grants(role))
             XCTAssertThrowsError(try repository.setGrant(actor: role, target: .caregiver, kind: .symptoms, action: .read, value: true))
             XCTAssertThrowsError(try repository.reset(role))
@@ -145,7 +185,7 @@ final class DemoRepositoryTests: XCTestCase {
         let seedDay = Date(timeIntervalSince1970: 1793113200)
         var clock = seedDay.addingTimeInterval(20 * 86_400)
         let repository = try DemoRepository(persistence: MemoryPersistence(), now: { clock })
-        for role in [DemoRole.caregiver, .clinician, .physician] {
+        for role in [DemoRole.caregiver, .clinician] {
             XCTAssertThrowsError(try repository.clinicianSummary(role, period: .all))
         }
         try repository.add(.survivor, .symptoms, title: "Fictional headache", body: "After reading.", severity: 5)
@@ -184,7 +224,7 @@ final class DemoRepositoryTests: XCTestCase {
         var clock = start
         let repository = try DemoRepository(persistence: memory, now: { clock })
         XCTAssertEqual(FeelingCheck.allowedRatings, [1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5])
-        for role in [DemoRole.caregiver, .clinician, .physician] {
+        for role in [DemoRole.caregiver, .clinician] {
             XCTAssertThrowsError(try repository.saveFeeling(role, rating: 3))
             XCTAssertThrowsError(try repository.feelingChecks(role))
         }

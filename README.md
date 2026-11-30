@@ -43,7 +43,7 @@ Apple’s free Personal Team supports own-device testing with temporary provisio
 
 ## Create an account and share a circle
 
-1. Choose **Sign up**, then select **Survivor**, **Clinician**, **Physician**, or **Caregiver**. Steady opens your account’s workspace after sign-in. Pick a fictional username and a new password of at least 10 characters. Use a distinct account for each role. Keep your demo password for later sign-in, since the demo has no email recovery. Use fictional data throughout.
+1. Choose **Sign up**, then select **Survivor**, **Clinician** (including physicians), or **Caregiver**. Steady opens your account’s workspace after sign-in. Pick a fictional username and a new password of at least 10 characters. Use a distinct account for each role. Keep your demo password for later sign-in, since the demo has no email recovery. Use fictional data throughout.
 2. Once the person you want to invite has signed up, the survivor selects **Create my circle → Manage sharing**, enters the recipient’s demo username, and picks their role in the circle. Create an invitation code and share it with that person.
 3. The recipient signs in with their demo username and enters the code under **Join a survivor’s circle**. The circle opens with the role assigned by the invitation. To try multiple accounts on one Mac, sign out before switching accounts or use separate iPhone simulators.
 4. In **Manage sharing**, the survivor can change read, add, edit, and delete permissions by role and record type, revoke pending invitations, or remove a person’s access.
@@ -88,10 +88,11 @@ Run portable checks:
 python3 scripts/verify_project.py
 npm ci --prefix test-tools --ignore-scripts
 node test-tools/backend.test.mjs
+node test-tools/demo-signup.test.mjs
 node test-tools/project.test.cjs
 ```
 
-Backend tests execute PostgreSQL RLS and functions using pinned PGlite, with minimal Auth/Storage test tables. They cover all **192 permission combinations** (3 member roles × 4 types × 16 CRUD combinations), invitation replay/email/expiry/revocation, cross-circle isolation, author spoofing, storage gates, check-ins and member revocation. This is stronger than a JavaScript policy mock, but **does not exercise Supabase’s HTTP, Auth or Storage services**. Reports are in [Validation](Validation/).
+Backend tests execute PostgreSQL RLS and functions using pinned PGlite, with minimal Auth/Storage test tables. They cover all **128 permission combinations** (2 member roles × 4 types × 16 CRUD combinations), invitation replay/email/expiry/revocation, cross-circle isolation, author spoofing, storage gates, check-ins and member revocation. This is stronger than a JavaScript policy mock, but **does not exercise Supabase’s HTTP, Auth or Storage services**. Reports are in [Validation](Validation/).
 
 An additional optional Swift grammar parse was run on Windows with pinned tree-sitter packages. It found no syntax errors in the nine Swift files. This is **not type checking or compilation**. To repeat: `python3 -m pip install --target .validation-python -r validation-requirements.txt`, then `python3 scripts/swift_parse.py`. Regenerating project assets with `scripts/generate_project.py` additionally needs Pillow; normal building does not.
 

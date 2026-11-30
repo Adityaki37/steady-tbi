@@ -23,6 +23,7 @@ jobs:
           python3 scripts/check_backend.py
           npm ci --prefix test-tools --ignore-scripts
           node test-tools/backend.test.mjs
+          node test-tools/demo-signup.test.mjs
       - name: Start local Supabase stack
         run: |
           npx --yes supabase@2.122.0 start -x studio,imgproxy,vector,logflare,edge-runtime,realtime,postgres-meta

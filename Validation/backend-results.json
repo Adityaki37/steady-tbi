@@ -1,9 +1,9 @@
 {
   "engine": "PGlite 0.5.13 (PostgreSQL WASM)",
-  "assertions": 1662,
-  "permissionCombinations": 192,
+  "assertions": 1149,
+  "permissionCombinations": 128,
   "status": "PASS",
-  "schemaSHA256": "6b4032267303ade37bb9dc1f01d5aff8425c2715ebf0070c6ee14189de6cadc9",
+  "schemaSHA256": "5653e9d4e31b5daaf809714d2993e7d1d9a3f0e509ef72bb786146614f494561",
   "limitations": [
     "Supabase Auth and Storage service tables are test doubles",
     "No Xcode compile, Swift test execution, hosted service or iPhone run performed"

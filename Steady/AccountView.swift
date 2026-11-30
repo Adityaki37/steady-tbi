@@ -232,7 +232,6 @@ struct AccountView: View {
         case .survivor: return "Create your own circle and choose what to share."
         case .caregiver: return "Accept a survivor’s invitation to share observations and suggest check-ins."
         case .clinician: return "Accept a survivor’s invitation to review shared records and contribute notes."
-        case .physician: return "Accept a survivor’s invitation to review their shared symptoms, injury details, and files."
         }
     }
     private var survivorSection: some View {
@@ -325,7 +324,7 @@ struct AccountView: View {
         }.navigationTitle("Manage sharing")
     }
     private var journalSection: some View {
-        Section(secondary: accountRole == .physician ? "Survivor records" : "Shared journal") {
+        Section(secondary: "Shared journal") {
             Picker("Type", selection: $kind) { ForEach(RecordKind.allCases) { Text($0.title).tag($0) } }
             if client.can(kind, .add) {
                 Button(journalAddTitle) { if kind == .attachments { importing = true } else { editor = true } }.disabled(busy)
@@ -335,7 +334,7 @@ struct AccountView: View {
                         Task { await perform { try await client.upload(url, displayName: "Sample-brain-MRI.png") } }
                     }.disabled(busy)
                 }
-            } else if kind == .attachments, accountRole == .clinician || accountRole == .physician {
+            } else if kind == .attachments, accountRole == .clinician {
                 Text("Ask the survivor to grant Files → Add to upload a file.").font(.caption).foregroundStyle(Palette.secondaryText)
             }
             if !client.can(kind, .read) {
@@ -366,7 +365,6 @@ struct AccountView: View {
     private var journalAddTitle: String {
         switch kind {
         case .attachments: return "Import a file"
-        case .notes where accountRole == .physician: return "Add a physician note"
         case .notes where accountRole == .clinician: return "Add a clinician note"
         default: return "Add entry"
         }
@@ -543,7 +541,7 @@ struct AccountView: View {
     }
 }
 
-/// Choices for "Relationship" (caregivers) and "Kind of doctor" (clinicians and physicians).
+/// Choices for "Relationship" (caregivers) and "Kind of doctor" (clinicians, including physicians).
 enum CareTeamDetail {
     static let other = "Other"
     static func label(for role: DemoRole) -> String { role == .caregiver ? "Relationship" : "Kind of doctor" }
@@ -551,7 +549,7 @@ enum CareTeamDetail {
         switch role {
         case .caregiver:
             return ["Spouse or partner", "Parent", "Child", "Sibling", "Other relative", "Friend", "Paid caregiver", other]
-        case .clinician, .physician:
+        case .clinician:
             return ["Neurologist", "Primary care doctor", "Physiatrist (rehab doctor)", "Neuropsychologist", "Psychiatrist",
                     "Neurosurgeon", "Physical therapist", "Occupational therapist", "Speech therapist", "Nurse", other]
         case .survivor:

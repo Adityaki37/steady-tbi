@@ -6,7 +6,7 @@ const key = process.env.SUPABASE_PUBLISHABLE_KEY;
 assert.ok(base && key?.startsWith('sb_publishable_'), 'Set SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY');
 const run = randomBytes(7).toString('hex');
 const password = randomBytes(24).toString('base64url');
-const memberRoles = ['caregiver', 'clinician', 'physician'];
+const memberRoles = ['caregiver', 'clinician'];
 const roles = ['survivor', ...memberRoles, 'new-survivor'];
 const people = {};
 
@@ -72,14 +72,14 @@ for (const role of memberRoles) {
   expect(await api(member, { ...auth('survivor'), method: 'PATCH', body: { shares_survivor_profile: false } }), 200, 'revoke profile');
   assert.deepEqual(expect(await rpc(role, 'shared_survivor_profile', { c: circle }), 200, 'revocation takes effect'), []);
 }
-await api(`rest/v1/circle_permissions?circle_id=eq.${circle}&role=eq.physician&kind=eq.symptoms`, {
+await api(`rest/v1/circle_permissions?circle_id=eq.${circle}&role=eq.clinician&kind=eq.symptoms`, {
   ...auth('survivor'), method: 'PATCH', body: { can_read: false }
-}).then(response => expect(response, 200, 'revoke physician journal read'));
-for (const role of ['clinician', 'physician']) {
-  const records = expect(await api(`rest/v1/records?id=eq.${entry.id}&select=title`, auth(role)), 200, 'independent journal access');
-  assert.deepEqual(records, role === 'clinician' ? [{ title: entry.title }] : []);
+}).then(response => expect(response, 200, 'revoke clinician journal read'));
+for (const role of ['clinician']) {
+  const records = expect(await api(`rest/v1/records?id=eq.${entry.id}&select=title`, auth(role)), 200, 'role-based journal access');
+  assert.deepEqual(records, []);
 }
-console.log('PASS: invitations, independent journal grants, profile sharing and revocation for every member role');
+console.log('PASS: invitations, role-based journal grants, profile sharing and revocation for every member role');
 
 const activity = { id: randomUUID(), user_id: people.survivor.id, activity: 'Fictional reading', started_at: new Date().toISOString(), duration_minutes: 20, fatigue: 3 };
 expect(await api('rest/v1/activity_logs', { ...auth('survivor'), body: activity }), 201, 'save private activity');

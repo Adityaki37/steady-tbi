@@ -24,9 +24,9 @@
     "Push entitlement is opt-in: default build signs with a free Personal Team",
     "Both app configs declare the remote-notification background mode",
     "Valid asset manifest: Assets.xcassets",
-    "Valid asset manifest: SecondaryText.colorset",
-    "Valid asset manifest: AppIcon.appiconset",
     "Valid asset manifest: AccentColor.colorset",
+    "Valid asset manifest: AppIcon.appiconset",
+    "Valid asset manifest: SecondaryText.colorset",
     "No top-level bundle folder reference is named Resources (breaks iOS codesign/install)",
     "No Steady/Resources directory",
     "Only public client config keys in template",
@@ -46,8 +46,8 @@
     "No user-editable metadata authorization",
     "Private storage bucket has a 15 MB limit",
     "Initial migration matches the reference schema exactly",
-    "11 core Swift tests supplied (not executed here)"
+    "13 core Swift tests supplied (not executed here)"
   ],
-  "schemaSHA256": "6b4032267303ade37bb9dc1f01d5aff8425c2715ebf0070c6ee14189de6cadc9",
+  "schemaSHA256": "5653e9d4e31b5daaf809714d2993e7d1d9a3f0e509ef72bb786146614f494561",
   "scope": "Structural source/project/asset checks only. Not Swift compilation, XCTest execution, or device validation."
 }

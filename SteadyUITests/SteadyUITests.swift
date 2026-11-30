@@ -122,12 +122,12 @@ final class SteadyUITests: XCTestCase {
 
     // MARK: Flows
 
-    func testPhysicianPreviewIsOnlyAvailableThroughDemoSettings() {
+    func testClinicianPreviewIsOnlyAvailableThroughDemoSettings() {
         launch()
-        XCTAssertFalse(app.buttons["Preview Physician"].exists)
-        switchRole("Physician")
+        XCTAssertFalse(app.buttons["Preview Clinician"].exists)
+        switchRole("Clinician")
         XCTAssertTrue(app.buttons["primaryAddButton"].waitForExistence(timeout: 10))
-        XCTAssertEqual(app.buttons["primaryAddButton"].label, "Add a physician note")
+        XCTAssertEqual(app.buttons["primaryAddButton"].label, "Add a clinician note")
         XCTAssertFalse(app.buttons["Activity log"].exists)
         openTab("Demo settings")
         app.buttons["Back to sign in"].tap()

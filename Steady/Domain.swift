@@ -1,14 +1,26 @@
 import Foundation
 
 public enum DemoRole: String, Codable, CaseIterable, Identifiable, Hashable {
-    case survivor, clinician, physician, caregiver
+    case survivor, clinician, caregiver
+    /// Older accounts and saved entries used a separate physician role.
+    public static func compatibleRole(_ value: String) -> DemoRole? {
+        DemoRole(rawValue: value == "physician" ? "clinician" : value)
+    }
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let value = try container.decode(String.self)
+        guard let role = Self.compatibleRole(value) else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unknown account role")
+        }
+        self = role
+    }
     public var id: String { rawValue }
     public var title: String { rawValue.capitalized }
     public var contribution: RecordKind {
-        switch self { case .survivor: return .symptoms; case .caregiver: return .observations; case .clinician, .physician: return .notes }
+        switch self { case .survivor: return .symptoms; case .caregiver: return .observations; case .clinician: return .notes }
     }
     public var initialJournalKind: RecordKind {
-        self == .physician ? .symptoms : contribution
+        contribution
     }
 }
 
@@ -199,7 +211,6 @@ private struct DemoState: Codable {
         })
         permissions[.caregiver]?[.observations] = .all
         permissions[.clinician] = clinicalGrants
-        permissions[.physician] = clinicalGrants
         let day = Date(timeIntervalSince1970: 1793113200)
         func record(_ kind: RecordKind, _ author: DemoRole, _ title: String, _ body: String, severity: Int? = nil, file: DemoAttachment? = nil) -> DemoRecord {
             DemoRecord(id: UUID(), kind: kind, author: author, title: title, body: body, severity: severity,
@@ -242,6 +253,33 @@ private struct DemoState: Codable {
             }
             if file.isBundledSample && file.filename != "Fictional-brain-MRI.png" { throw DemoError.invalid("Unknown bundled sample.") }
         }
+    }
+}
+
+extension DemoState {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        version = try values.decode(Int.self, forKey: .version)
+        // Enum-keyed dictionaries are encoded as alternating keys and values.
+        // Read before normalizing so legacy physician grants cannot overwrite
+        // clinician restrictions (or vice versa) based on dictionary order.
+        var saved = try values.nestedUnkeyedContainer(forKey: .permissions)
+        permissions = [:]
+        while !saved.isAtEnd {
+            let role = try saved.decode(DemoRole.self)
+            let grants = try saved.decode([RecordKind: Grant].self)
+            if let existing = permissions[role] {
+                permissions[role] = Dictionary(uniqueKeysWithValues: RecordKind.allCases.map { kind in
+                    let a = existing[kind] ?? .none, b = grants[kind] ?? .none
+                    return (kind, Grant(read: a.read && b.read, add: a.add && b.add,
+                                        edit: a.edit && b.edit, delete: a.delete && b.delete))
+                })
+            } else { permissions[role] = grants }
+        }
+        records = try values.decode([DemoRecord].self, forKey: .records)
+        checkIn = try values.decodeIfPresent(String.self, forKey: .checkIn)
+        activities = try values.decodeIfPresent([ActivityEntry].self, forKey: .activities)
+        feelings = try values.decodeIfPresent([FeelingCheck].self, forKey: .feelings)
     }
 }
 
@@ -351,10 +389,7 @@ public struct ClinicianSummary: Equatable {
     public init(persistence: DemoPersistence, now: @escaping () -> Date = Date.init) throws {
         self.persistence = persistence; self.now = now
         if let data = try persistence.load() {
-            var loaded = try JSONDecoder().decode(DemoState.self, from: data)
-            if loaded.permissions[.physician] == nil {
-                loaded.permissions[.physician] = DemoState.clinicalGrants
-            }
+            let loaded = try JSONDecoder().decode(DemoState.self, from: data)
             try loaded.validate(); state = loaded
         } else {
             let seeded = DemoState.seed(); try seeded.validate()

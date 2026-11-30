@@ -55,7 +55,7 @@ struct CloudUser: Codable {
     var user_metadata: Metadata? = nil
 
     // Profile information for onboarding. Authorization comes from the circle.
-    var profileRole: DemoRole? { user_metadata?.steady_role.flatMap(DemoRole.init(rawValue:)) }
+    var profileRole: DemoRole? { user_metadata?.steady_role.flatMap(DemoRole.compatibleRole) }
 }
 struct CloudSession: Codable {
     let access_token: String; let refresh_token: String; let expires_at: TimeInterval; var user: CloudUser
@@ -478,7 +478,7 @@ private enum SessionKeychain {
         let data = try await rpc("invite_member", ["c": id.uuidString, "email": address, "r": role])
         return try JSONDecoder().decode(String.self, from: data)
     }
-    /// Returns a short code such as "K7QF-29MD" for a caregiver, clinician or physician.
+    /// Returns a short code such as "K7QF-29MD" for a caregiver or clinician.
     func createInviteCode(role: String, name: String, details: String) async throws -> String {
         guard let id = circleID else { throw DemoError.missing }
         let data = try await rpc("create_invite_code", ["c": id.uuidString, "r": role, "name": name, "details": details])

@@ -40,7 +40,7 @@ try {
     create role authenticated nologin;
     create role service_role nologin;
     create schema auth; create schema storage;
-    create table auth.users(id uuid primary key,email text,email_confirmed_at timestamptz,raw_app_meta_data jsonb);
+    create table auth.users(id uuid primary key,email text,email_confirmed_at timestamptz,raw_app_meta_data jsonb,raw_user_meta_data jsonb);
     create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;
     grant usage on schema auth to anon,authenticated;
     grant execute on function auth.uid() to anon,authenticated;
@@ -58,8 +58,47 @@ try {
   assert.ok(physicianMigration > 0);
   await db.exec(sql.slice(0, physicianMigration).join('\n'));
   const circle = (await as('survivor', "select public.create_circle('Fictional Alex') as id")).rows[0].id;
-  await db.exec(sql.slice(physicianMigration).join('\n'));
-  check((await as('survivor', "select * from public.circle_permissions where circle_id=$1 and role='physician'", [circle])).rows.length, 4, 'existing circles receive physician grants');
+  const mergeMigration = migrations.findIndex(name => name.endsWith('_merge_clinical_roles.sql'));
+  assert.ok(mergeMigration > physicianMigration);
+  await db.exec(sql.slice(physicianMigration, mergeMigration).join('\n'));
+  // Seed actual pre-upgrade membership, notes and both invitation paths.
+  await db.query("update auth.users set raw_user_meta_data=jsonb_build_object('steady_role', 'physician', 'keep', 'yes') where id=$1", [users.physician]);
+  const oldToken = (await as('survivor', 'select public.invite_member($1,$2,$3) as token', [circle, 'physician@example.test', 'physician'])).rows[0].token;
+  await as('physician', 'select public.accept_invite($1)', [oldToken]);
+  await as('survivor', 'update public.circle_members set shares_survivor_profile=true where circle_id=$1 and user_id=$2', [circle, users.physician]);
+  await as('survivor', 'select public.set_member_details($1,$2,$3,$4)', [circle, users.physician, 'Dr. Legacy', 'Neurologist']);
+  const note = (await as('physician', "insert into public.records(circle_id,kind,author_id,title) values($1,'notes',$2,'Legacy note') returning id", [circle, users.physician])).rows[0].id;
+  const pending = (await as('survivor', 'select public.invite_member($1,$2,$3) as token', [circle, 'unconfirmed@example.test', 'physician'])).rows[0].token;
+  const oldCode = (await as('survivor', 'select public.create_invite_code($1,$2,$3,$4) as code', [circle, 'physician', 'Dr. Pending', 'Neurologist'])).rows[0].code;
+  await as('survivor', "update public.circle_permissions set can_read=false where circle_id=$1 and role='physician' and kind='symptoms'", [circle]);
+  await as('survivor', "update public.circle_permissions set can_add=false where circle_id=$1 and role='clinician' and kind='notes'", [circle]);
+  await db.exec(sql.slice(mergeMigration).join('\n'));
+  check((await as('physician', 'select public.my_role($1) as role', [circle])).rows[0].role, 'clinician', 'existing physician membership becomes clinician');
+  check((await db.query('select shares_survivor_profile,display_name,details from public.circle_members where circle_id=$1 and user_id=$2', [circle, users.physician])).rows[0], {shares_survivor_profile:true,display_name:'Dr. Legacy',details:'Neurologist'}, 'member profile sharing and details survive');
+  check((await db.query('select raw_user_meta_data from auth.users where id=$1', [users.physician])).rows[0].raw_user_meta_data, {steady_role:'clinician',keep:'yes'}, 'account metadata canonicalized without losing other fields');
+  check((await as('physician', 'select author_id from public.records where id=$1', [note])).rows[0].author_id, users.physician, 'old notes retain author and access');
+  check((await as('physician', "select private.allowed($1,'symptoms','read') as allowed", [circle])).rows[0].allowed, false, 'physician restriction retained');
+  check((await as('physician', "select private.allowed($1,'notes','add') as allowed", [circle])).rows[0].allowed, false, 'clinician restriction retained for former physician');
+  await db.query('update auth.users set email_confirmed_at=now() where id=$1', [users.unconfirmed]);
+  await as('unconfirmed', 'select public.accept_invite($1)', [pending]);
+  check((await as('unconfirmed', 'select public.my_role($1) as role', [circle])).rows[0].role, 'clinician', 'pending email invitation survives');
+  await as('survivor', 'delete from public.circle_members where circle_id=$1 and user_id=$2', [circle, users.unconfirmed]);
+  await db.query('update auth.users set email_confirmed_at=null where id=$1', [users.unconfirmed]);
+  await db.query("update auth.users set raw_user_meta_data=jsonb_build_object('steady_role','physician') where id=$1", [users.outsider]);
+  await as('outsider', 'select public.accept_invite_code($1)', [oldCode]);
+  check((await as('outsider', 'select public.my_role($1) as role', [circle])).rows[0].role, 'clinician', 'pending code accepts cached legacy physician role');
+  await denied('caregiver', 'select public.accept_invite_code($1)', [(await as('survivor', 'select public.create_invite_code($1,$2,$3,$4) as code', [circle, 'clinician', 'Dr. New', 'Nurse'])).rows[0].code]);
+  const legacyCode = (await as('survivor', 'select public.create_invite_code($1,$2,$3,$4) as code', [circle, 'physician', 'Dr. Old Client', 'Neurologist'])).rows[0].code;
+  check((await db.query('select role from public.circle_invitations where token_hash=private.invite_code_hash($1)', [legacyCode])).rows[0].role, 'clinician', 'old clients create canonical clinician codes');
+  const legacyToken = (await as('survivor', 'select public.invite_member($1,$2,$3) as token', [circle, 'unconfirmed@example.test', 'physician'])).rows[0].token;
+  check((await db.query("select role from public.circle_invitations where token_hash=encode(sha256(convert_to($1,'UTF8')),'hex')", [legacyToken])).rows[0].role, 'clinician', 'old clients create canonical email invitations');
+  for (const table of ['circle_members','circle_invitations','circle_permissions']) check((await db.query('select count(*)::int as n from public.'+table+" where role='physician'")).rows[0].n, 0, 'no separate physician rows: '+table);
+  // Restore defaults and remove the migration fixtures before the permission matrix.
+  await as('survivor', 'delete from public.circle_members where circle_id=$1 and user_id in ($2,$3)', [circle,users.physician,users.outsider]);
+  await db.query('delete from public.records where id=$1', [note]);
+  await db.query('delete from public.circle_invitations where circle_id=$1', [circle]);
+  await as('survivor', "update public.circle_permissions set can_read=true, can_add=(kind='notes'), can_edit=(kind='notes'), can_delete=(kind='notes') where circle_id=$1 and role='clinician'", [circle]);
+  check((await as('survivor', "select * from public.circle_permissions where circle_id=$1 and role='clinician'", [circle])).rows.length, 4, 'existing circles retain clinician grants');
   console.log('PASS: migration applies in PostgreSQL (PGlite)');
   await denied('anon', 'select public.reserve_demo_signup()');
   await denied('survivor', 'select public.reserve_demo_signup()');
@@ -76,9 +115,9 @@ try {
   check((await db.query("select count(*)::int as count from auth.users where email='managed@steady-demo.example'")).rows[0].count, 1, 'admin can set the demo identity in the same transaction');
   await assert.rejects(db.query("update auth.users set email='changed@example.test' where email='managed@steady-demo.example'"), /cannot be changed/);
   const other = (await as('outsider', "select public.create_circle('Other fictional circle') as id")).rows[0].id;
-  check((await as('outsider', "select * from public.circle_permissions where circle_id=$1 and role='physician'", [other])).rows.length, 4, 'new circles receive physician grants');
+  check((await as('outsider', "select * from public.circle_permissions where circle_id=$1 and role='clinician'", [other])).rows.length, 4, 'new circles receive clinician grants');
   let spareCaregiverToken;
-  for (const role of ['caregiver','clinician','physician']) {
+  for (const role of ['caregiver','clinician']) {
     const token = (await as('survivor', 'select public.invite_member($1,$2,$3) as token', [circle, `${role}@example.test`, role])).rows[0].token;
     if(role==='caregiver') spareCaregiverToken=(await as('survivor','select public.invite_member($1,$2,$3) as token',[circle,'caregiver@example.test','caregiver'])).rows[0].token;
     await denied('outsider', 'select public.accept_invite($1)', [token]);
@@ -91,7 +130,7 @@ try {
   const ranked = [{category: 'cognitive', name: 'Mental fatigue'}, {category: 'balance', name: 'Dizziness'}];
   await as('survivor', "insert into public.survivor_profiles(user_id,display_name,injury_date,symptoms) values($1,'Fictional survivor','2025-06-20',$2)", [users.survivor, JSON.stringify(ranked)]);
   check((await as('survivor', 'select symptoms from public.survivor_profiles')).rows[0].symptoms, ranked, 'profile preserves symptom order');
-  for (const role of ['caregiver', 'clinician', 'physician']) {
+  for (const role of ['caregiver', 'clinician']) {
     check((await as(role, 'select * from public.survivor_profiles')).rows.length, 0, 'circle member cannot read private profile');
     check((await as(role, "update public.survivor_profiles set display_name='Changed' returning user_id")).rows.length, 0, 'circle member cannot edit private profile');
     await denied(role, "insert into public.survivor_profiles(user_id,display_name) values($1,'Changed')", [users.survivor]);
@@ -103,7 +142,7 @@ try {
   const sharedProfileSQL = 'select * from public.shared_survivor_profile($1)';
   const profileGrantSQL = 'update public.circle_members set shares_survivor_profile=$1 where circle_id=$2 and user_id=$3 returning shares_survivor_profile';
   await denied('anon', sharedProfileSQL, [circle]);
-  for (const role of ['caregiver', 'clinician', 'physician']) {
+  for (const role of ['caregiver', 'clinician']) {
     check((await as(role, sharedProfileSQL, [circle])).rows.length, 0, 'members start with profile sharing off');
     check((await as(role, profileGrantSQL, [true, circle, users[role]])).rows.length, 0, 'members cannot enable their own access');
     check((await as('survivor', profileGrantSQL, [true, circle, users[role]])).rows, [{shares_survivor_profile: true}], 'survivor grants access to one member');
@@ -139,7 +178,7 @@ try {
 
   // Execute all 16 CRUD combinations for every member role and record kind.
   let combinations=0;
-  for (const role of ['caregiver','clinician','physician']) for (const kind of kinds) for (let bits=0;bits<16;bits++) {
+  for (const role of ['caregiver','clinician']) for (const kind of kinds) for (let bits=0;bits<16;bits++) {
     const read=!!(bits&1), add=!!(bits&2), edit=read&&!!(bits&4), del=read&&!!(bits&8);
     await as('survivor','update public.circle_permissions set can_read=$1,can_add=$2,can_edit=$3,can_delete=$4 where circle_id=$5 and role=$6 and kind=$7',[read,add,!!(bits&4),!!(bits&8),circle,role,kind]);
     for (const [action,expected] of Object.entries({read,add,edit,delete:del})) check((await as(role,'select private.allowed($1,$2,$3) as allowed',[circle,kind,action])).rows[0].allowed,expected,`${role}/${kind}/${bits}/${action}`);
@@ -154,7 +193,7 @@ try {
     check((await as(role,'delete from public.records where id=$1 returning id',[recordID])).rows.length,del?1:0,'DELETE matches read+delete');
     combinations++;
   }
-  check(combinations,192,'all permission combinations executed');
+  check(combinations,128,'all permission combinations executed');
   // Add-only records must work without returning private rows.
   await as('survivor',"update public.circle_permissions set can_read=false,can_add=true where circle_id=$1 and role='caregiver'",[circle]);
   await as('caregiver',"insert into public.records(circle_id,kind,author_id,title) values($1,'observations',$2,'Private history contribution')",[circle,users.caregiver]);
@@ -260,6 +299,6 @@ try {
   await writeFile(new URL('../Validation/backend-results.json',import.meta.url),JSON.stringify(report,null,2)+'\n');
   console.log(`PASS: ${assertions} assertions; ${combinations} permission combinations, invitations, cross-circle isolation, storage gates, check-ins, symptom-break notification, device tokens, clinician upload with survivor-granted attachments add, and revocation`);
 } catch (error) {
-  console.error('FAIL:', error.message, error.code ?? '', error.query ?? '');
+  console.error('FAIL:', error.stack, error.code ?? '', error.query ?? '');
   process.exitCode=1;
 } finally { await db.close(); }

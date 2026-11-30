@@ -194,7 +194,6 @@ struct HomeView: View {
         case .survivor: return "A quick note is enough. You can rate an experience from 1 (mild) to 5 (intense) and describe what was happening."
         case .caregiver: return "Describe what you noticed in your own words."
         case .clinician: return "Review shared information and leave a note."
-        case .physician: return "Review shared symptoms and files before adding a note for the survivor."
         }
     }
 
@@ -203,7 +202,6 @@ struct HomeView: View {
         case .survivor: return "Log a symptom"
         case .caregiver: return "Add an observation"
         case .clinician: return "Add a clinician note"
-        case .physician: return "Add a physician note"
         }
     }
 }

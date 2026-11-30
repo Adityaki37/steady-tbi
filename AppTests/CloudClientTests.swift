@@ -125,7 +125,7 @@ final class CloudClientTests: XCTestCase {
             let json = """
             {"id":"\(legacy.id)","user_metadata":{"steady_role":"\(role)","email_verified":true}}
             """
-            XCTAssertEqual(try decoder.decode(CloudUser.self, from: Data(json.utf8)).profileRole?.rawValue, role)
+            XCTAssertEqual(try decoder.decode(CloudUser.self, from: Data(json.utf8)).profileRole?.rawValue, role == "physician" ? "clinician" : role)
         }
         let invalid = """
         {"id":"\(legacy.id)","user_metadata":{"steady_role":42}}
@@ -211,7 +211,7 @@ final class CloudClientTests: XCTestCase {
         XCTAssertNil(oldMember.display_name)
         let newMember = try JSONDecoder().decode(CloudMember.self, from: Data(#"{"user_id":"\#(UUID())","role":"caregiver","shares_survivor_profile":false,"display_name":"Sam","details":"Sibling"}"#.utf8))
         XCTAssertEqual(newMember.display_name, "Sam"); XCTAssertEqual(newMember.details, "Sibling")
-        XCTAssertEqual(CareTeamDetail.label(for: .physician), "Kind of doctor")
+        XCTAssertEqual(CareTeamDetail.label(for: .clinician), "Kind of doctor")
         XCTAssertEqual(CareTeamDetail.label(for: .caregiver), "Relationship")
         XCTAssertTrue(CareTeamDetail.options(for: .caregiver).contains(CareTeamDetail.other))
     }
