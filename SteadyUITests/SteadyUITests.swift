@@ -328,7 +328,9 @@ final class SteadyUITests: XCTestCase {
         reset.tap()
         let dialog = app.sheets["Reset all demo data on this device?"]
         XCTAssertTrue(dialog.waitForExistence(timeout: 10), "Reset confirmation sheet missing")
-        let confirm = dialog.buttons["Reset demo"]
+        // SwiftUI may expose nested button wrappers for this one sheet action.
+        // firstMatch is safe only inside the specific confirmation sheet.
+        let confirm = dialog.buttons["Reset demo"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 10))
         confirm.tap()
         XCTAssertTrue(waitForDisappearance(dialog), "Reset confirmation did not close")

@@ -33,6 +33,26 @@ extension Section where Parent == SectionHeader, Content: View, Footer == EmptyV
     }
 }
 
+/// Keep text legible at scroll edges instead of fading it into system chrome.
+/// Older Xcode versions can still build the app using the opaque bar fallback.
+private struct ReadingScrollSurface: ViewModifier {
+    @ViewBuilder func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            content.scrollEdgeEffectHidden(true)
+                .toolbarBackground(Palette.background, for: .navigationBar, .tabBar)
+                .toolbarBackground(.visible, for: .navigationBar, .tabBar)
+        } else { opaqueBars(content) }
+        #else
+        opaqueBars(content)
+        #endif
+    }
+    private func opaqueBars(_ content: Content) -> some View {
+        content.toolbarBackground(Palette.background, for: .navigationBar, .tabBar)
+            .toolbarBackground(.visible, for: .navigationBar, .tabBar)
+    }
+}
+
 struct ContentView: View {
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var feelingPrompt = FeelingPrompt.shared
@@ -206,7 +226,7 @@ struct HomeView: View {
                     Text("The survivor controls history access and contributions separately. A caregiver can add observations without seeing symptom history.")
                 }
             }.padding(20)
-        }.clipped().background(Palette.background).navigationTitle("Today").navigationBarTitleDisplayMode(.inline)
+        }.modifier(ReadingScrollSurface()).background(Palette.background).navigationTitle("Today").navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $editor) { EditorView(kind: store.role.contribution, existing: nil) }
     }
     private var roleDescription: String {
@@ -741,9 +761,9 @@ struct SharingView: View {
                 Text("No accounts, backend, sensor prediction, real patient data, or cross-device messaging. This switcher demonstrates permissions; it does not authenticate anyone who holds the phone.")
                 Text("Data is saved locally with iOS file protection and excluded from app backup. This is a prototype, not a production medical record or privacy system.").font(.footnote).foregroundStyle(Palette.secondaryText)
             }
-        }.clipped().navigationTitle("Your control")
+        }.modifier(ReadingScrollSurface()).navigationTitle("Your control")
             .confirmationDialog("Reset all demo data on this device?", isPresented: $reset, titleVisibility: .visible) {
-                Button("Reset demo", role: .destructive) { do { try store.reset() } catch { store.report(error) } }.accessibilityIdentifier("confirmResetDemo")
+                Button("Reset demo", role: .destructive) { do { try store.reset() } catch { store.report(error) } }
             }
     }
     private func binding(_ target: DemoRole, _ kind: RecordKind, _ action: DemoAction) -> Binding<Bool> {
