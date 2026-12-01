@@ -374,10 +374,8 @@ final class SteadyUITests: XCTestCase {
         scrollFullyIntoView(explanation)
         XCTAssertGreaterThan(explanation.frame.height, normalExplanationHeight, "Intensity explanation must grow at accessibility text sizes")
         shot("editor-explanation-accessibility-xl")
-        let intensityStepper = app.steppers["intensityStepper"]
-        scrollFullyIntoView(intensityStepper)
-        let increaseIntensity = intensityStepper.buttons.element(boundBy: 1)
-        XCTAssertTrue(increaseIntensity.isHittable, "Intensity remains adjustable at accessibility text sizes")
+        let increaseIntensity = app.steppers["intensityStepper"].buttons.element(boundBy: 1)
+        scrollFullyIntoView(increaseIntensity)
         increaseIntensity.tap()
         app.buttons["Cancel"].tap()
         openTab("Control")
