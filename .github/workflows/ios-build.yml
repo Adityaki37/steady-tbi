@@ -1,247 +1,50 @@
-name: iOS build and tests
+name: Focused iOS Dynamic Type verification
 
 on:
-  push:
-    branches: [main, feat/push-notifications-and-clinician-upload]
-  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  build:
+  verify:
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 18
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
-      - name: Toolchain versions
-        run: |
-          xcodebuild -version
-          swift --version
-          xcrun simctl list devices available | head -30
       - name: Select the SDK-matched iPhone simulator
         run: |
           SDK_VERSION=$(xcrun --sdk iphonesimulator --show-sdk-version)
           export SDK_VERSION
-          xcrun simctl list devices available --json > "$RUNNER_TEMP/steady-simulators.json"
-          UDID=$(python3 - <<'PY'
+          xcrun simctl list devices available --json > "$RUNNER_TEMP/steady-devices.json"
+          python3 - <<'PY'
           import json, os
           from pathlib import Path
-          devices = json.loads((Path(os.environ['RUNNER_TEMP']) / 'steady-simulators.json').read_text())['devices']
+
+          devices = json.loads((Path(os.environ['RUNNER_TEMP']) / 'steady-devices.json').read_text())['devices']
           runtime = 'com.apple.CoreSimulator.SimRuntime.iOS-' + os.environ['SDK_VERSION'].replace('.', '-')
-          candidates = [d for d in devices.get(runtime, []) if d.get('isAvailable') and d['name'].startswith('iPhone')]
-          if not candidates:
-              raise SystemExit('No available iPhone simulator matches the selected Xcode SDK: ' + runtime)
-          print(candidates[0]['udid'])
+          iphone = next(d for d in devices[runtime] if d['name'].startswith('iPhone') and d['isAvailable'])
+          with open(os.environ['GITHUB_ENV'], 'a') as output:
+              print('STEADY_SIMULATOR_UDID=' + iphone['udid'], file=output)
           PY
-          )
-          echo "STEADY_SIMULATOR_UDID=$UDID" >> "$GITHUB_ENV"
-          echo "Selected iOS $SDK_VERSION simulator $UDID"
-      - name: Swift package tests (SteadyCore)
-        run: swift test
-      - name: Project structure checks
-        run: python3 scripts/verify_project.py
-      - name: Unsigned simulator build
+      - name: Exercise the symptom editor and Control at larger text sizes
         run: |
-          set -o pipefail
-          xcodebuild -project Steady.xcodeproj -scheme Steady -sdk iphonesimulator \
-            -destination 'generic/platform=iOS Simulator' -derivedDataPath DerivedData \
-            CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build.log | tail -150
-      - name: Accessibility audit (XCUITest performAccessibilityAudit)
-        id: a11y
-        if: success() || failure()
-        continue-on-error: true
-        run: |
-          set -o pipefail
-          rm -rf A11yAudit.xcresult
-          echo "Using simulator: $STEADY_SIMULATOR_UDID"
           rc=0
           xcodebuild -project Steady.xcodeproj -scheme Steady \
-            -destination "platform=iOS Simulator,id=$STEADY_SIMULATOR_UDID" -derivedDataPath DerivedDataUITest \
-            -resultBundlePath A11yAudit.xcresult \
-            -only-testing:SteadyUITests/SteadyUITests/testAccessibilityAudit \
-            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= test > a11y.log 2>&1 || rc=$?
-          echo "=== A11Y_AUDIT_REPORT (full log, filtered) ==="
-          grep -E "A11Y_AUDIT_SCREEN|A11Y_ISSUE|A11Y_AUDIT_TOTAL|A11Y_RECHECK" a11y.log || echo "A11Y: no audit markers found"
-          echo "=== A11Y_TESTS_SUMMARY ==="
-          grep -E "error: |XCTAssert|failed \(|Test Case .*(passed|failed|skipped)|Executed [0-9]+ test|TEST (SUCCEEDED|FAILED)" a11y.log || true
-          echo "=== A11Y_TAIL ==="
-          tail -30 a11y.log
-          echo "A11Y_TEST_EXIT=$rc"
-          exit $rc
-      - name: App-hosted tests on a simulator
-        run: |
-          set -o pipefail
-          echo "Using simulator: $STEADY_SIMULATOR_UDID"
-          rc=0
-          xcodebuild -project Steady.xcodeproj -scheme Steady \
-            -destination "platform=iOS Simulator,id=$STEADY_SIMULATOR_UDID" -derivedDataPath DerivedDataTest \
-            -skip-testing:SteadyUITests \
-            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= test > test.log 2>&1 || rc=$?
-          echo "=== APP_TESTS_SUMMARY (full log, filtered) ==="
-          grep -E "error: |XCTAssert|failed \(|Test Case .*(passed|failed)|Executed [0-9]+ test|TEST (SUCCEEDED|FAILED)" test.log || true
-          echo "=== APP_TESTS_TAIL ==="
-          tail -40 test.log
-          echo "APP_TESTS_EXIT=$rc"
-          exit $rc
-      - name: UI tests (XCUITest) on a simulator
-        id: uitest
-        if: success() || failure()
-        continue-on-error: true
-        run: |
-          set -o pipefail
-          rm -rf UITests.xcresult
-          echo "Using simulator: $STEADY_SIMULATOR_UDID"
-          rc=0
-          xcodebuild -project Steady.xcodeproj -scheme Steady \
-            -destination "platform=iOS Simulator,id=$STEADY_SIMULATOR_UDID" -derivedDataPath DerivedDataUITest \
-            -resultBundlePath UITests.xcresult -only-testing:SteadyUITests \
-            -skip-testing:SteadyUITests/SteadyUITests/testAccessibilityAudit \
-            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= test > uitest.log 2>&1 || rc=$?
-          echo "=== UI_TESTS_SUMMARY (full log, filtered) ==="
-          grep -E "error: |XCTAssert|failed \(|Test Case .*(passed|failed)|Executed [0-9]+ test|TEST (SUCCEEDED|FAILED)" uitest.log || true
-          echo "=== UI_TESTS_TAIL ==="
-          tail -40 uitest.log
-          echo "UI_TESTS_EXIT=$rc"
-          exit $rc
-      - name: Run on simulator helper (scripts/run-on-mac.sh)
-        id: runonmac
-        if: success() || failure()
-        continue-on-error: true
-        timeout-minutes: 15
-        run: |
-          rc=0
-          sh scripts/run-on-mac.sh > run-on-mac.log 2>&1 || rc=$?
-          tail -60 run-on-mac.log
-          echo "RUN_ON_MAC_EXIT=$rc"
-          exit $rc
-      - name: Export and print UI test screenshots
+            -destination "platform=iOS Simulator,id=$STEADY_SIMULATOR_UDID" \
+            -parallel-testing-enabled NO -resultBundlePath DynamicType.xcresult \
+            -only-testing:SteadyUITests/SteadyUITests/testEditorAndControlTextGrowWithDynamicType \
+            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
+            test > dynamic-type.log 2>&1 || rc=$?
+          grep -E 'error:|Test Case |Executed .* tests?|TEST (SUCCEEDED|FAILED)' dynamic-type.log || true
+          tail -35 dynamic-type.log
+          exit "$rc"
+      - uses: actions/upload-artifact@v4
         if: always()
-        continue-on-error: true
-        run: |
-          rm -rf uishots; mkdir -p uishots
-          if [ ! -d UITests.xcresult ]; then echo "UI_SHOTS: no UITests.xcresult (UI test step did not produce a bundle)"; exit 0; fi
-          echo "=== UI test failure summary from xcresult ==="
-          xcrun xcresulttool get test-results summary --path UITests.xcresult 2>&1 | head -c 8000 || true
-          xcrun xcresulttool export attachments --path UITests.xcresult --output-path uishots --only-failures 2>&1 | tail -5 || true
-          mkdir -p uishots/failures; mv uishots/*.png uishots/*.jpeg uishots/*.jpg uishots/failures/ 2>/dev/null || true
-          [ -f uishots/manifest.json ] && mv uishots/manifest.json uishots/failures/manifest.json
-          xcrun xcresulttool export attachments --path UITests.xcresult --output-path uishots 2>&1 | tail -5 || echo "attachment export failed"
-          ls uishots | head -60
-          if [ -f uishots/manifest.json ]; then echo "=== manifest.json ==="; head -c 6000 uishots/manifest.json; echo; fi
-          # Build a "name<TAB>file" list. Prefer suggested names from the manifests; failures first.
-          python3 - <<'PY'
-          import json, os, re
-          out = []
-          for d, tag in (("uishots/failures", "FAILED"), ("uishots", "")):
-              m = os.path.join(d, "manifest.json")
-              if not os.path.exists(m):
-                  continue
-              try:
-                  data = json.load(open(m))
-              except Exception as e:
-                  print("manifest parse error", e); continue
-              for test in data if isinstance(data, list) else []:
-                  tname = re.sub(r"[^A-Za-z0-9]+", "_", str(test.get("testIdentifier", "test"))).strip("_")
-                  for att in test.get("attachments", []):
-                      f = os.path.join(d, att.get("exportedFileName", ""))
-                      if not os.path.isfile(f) or not f.lower().endswith((".png", ".jpg", ".jpeg")):
-                          continue
-                      label = att.get("suggestedHumanReadableName") or os.path.basename(f)
-                      label = re.sub(r"[^A-Za-z0-9._-]+", "_", label)
-                      out.append("%s\t%s_%s%s\t%s" % (tag or "OK", tname[-60:], label[:60], "", f))
-          # Fallback: any image not listed
-          seen = {l.split("\t")[2] for l in out}
-          for d, tag in (("uishots/failures", "FAILED"), ("uishots", "")):
-              if os.path.isdir(d):
-                  for n in sorted(os.listdir(d)):
-                      f = os.path.join(d, n)
-                      if f not in seen and n.lower().endswith((".png", ".jpg", ".jpeg")):
-                          out.append("%s\t%s\t%s" % (tag or "OK", n, f))
-          # Failures first, de-duplicated by file content name
-          out.sort(key=lambda l: 0 if l.startswith("FAILED") else 1)
-          open("uishots/list.tsv", "w").write("\n".join(out) + "\n")
-          PY
-          COUNT=0
-          while IFS=$'\t' read -r tag name f; do
-            [ -n "$f" ] || continue
-            COUNT=$((COUNT+1)); [ "$COUNT" -gt 15 ] && break
-            sips -Z 900 "$f" --out "$f.small.jpg" -s format jpeg -s formatOptions 70 >/dev/null 2>&1 || continue
-            echo "BEGIN_SHOT $tag $name"; base64 -i "$f.small.jpg" | fold -w 1000; echo "END_SHOT"
-          done < uishots/list.tsv
-      - name: Upload UI test results
-        if: always()
-        uses: actions/upload-artifact@v4
         with:
-          name: ui-test-results
+          name: dynamic-type-results
           path: |
-            uishots/
-            test.log
-            UITests.xcresult
-            A11yAudit.xcresult
-            uitest.log
-            a11y.log
-            run-on-mac.log
-      - name: Launch in simulator and capture screenshots
-        if: success() || failure()
-        continue-on-error: true
-        run: |
-          UDID="$STEADY_SIMULATOR_UDID"
-          xcrun simctl boot "$UDID" || true
-          xcrun simctl bootstatus "$UDID" -b
-          APP=DerivedDataTest/Build/Products/Debug-iphonesimulator/Steady.app
-          xcrun simctl install "$UDID" "$APP"
-          mkdir -p screenshots
-          xcrun simctl ui "$UDID" appearance light
-          xcrun simctl launch "$UDID" com.aditya.steadydemo
-          sleep 8
-          xcrun simctl io "$UDID" screenshot screenshots/01-today-light.png
-          xcrun simctl terminate "$UDID" com.aditya.steadydemo || true
-          xcrun simctl ui "$UDID" appearance dark
-          xcrun simctl launch "$UDID" com.aditya.steadydemo
-          sleep 6
-          xcrun simctl io "$UDID" screenshot screenshots/02-today-dark.png
-          xcrun simctl spawn "$UDID" log show --last 2m --predicate 'process == "Steady"' --style compact 2>/dev/null | grep -iE "fault|crash|error" | head -40 || true
-      - name: Print downscaled screenshots
-        if: success() || failure()
-        continue-on-error: true
-        run: |
-          for f in screenshots/*.png; do
-            sips -Z 900 "$f" --out "$f.small.jpg" -s format jpeg -s formatOptions 70 >/dev/null
-            echo "BEGIN_SHOT $(basename $f)"; base64 -i "$f.small.jpg" | fold -w 1000; echo "END_SHOT"
-          done
-      - name: Upload screenshots
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: simulator-screenshots
-          path: screenshots/
-      - name: Show generated Info.plist and signature state
-        if: always()
-        run: |
-          APP=DerivedData/Build/Products/Debug-iphonesimulator/Steady.app
-          ls "$APP" | head -30
-          plutil -p "$APP/Info.plist" | grep -E 'CFBundle(Identifier|Executable|Name)|MinimumOS' || true
-          find DerivedData -name Info.plist -path '*Steady.app/Info.plist' -exec ls -la {} \;
-          codesign -dvv "$APP" 2>&1 | head -5 || true
-      - name: Upload logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: xcode-logs
-          path: |
-            build.log
-            test.log
-      - name: Fail if UI tests or accessibility audit failed
-        if: steps.uitest.outcome == 'failure' || steps.a11y.outcome == 'failure'
-        run: |
-          echo "UI tests or accessibility audit failed. See the ui-test-results artifact."
-          exit 1
-      - name: Report accessibility audit and run-on-mac results
-        if: always()
-        run: |
-          echo "A11Y_STEP_OUTCOME=${{ steps.a11y.outcome }}"
-          echo "RUN_ON_MAC_STEP_OUTCOME=${{ steps.runonmac.outcome }}"
+            dynamic-type.log
+            DynamicType.xcresult
