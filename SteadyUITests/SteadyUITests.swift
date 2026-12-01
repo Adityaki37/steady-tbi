@@ -111,9 +111,10 @@ final class SteadyUITests: XCTestCase {
     }
 
     private func setGrant(role: String, action: String, kind: String) {
-        let disclosure = app.staticTexts["disclosure-\(role)-\(kind)"]
+        let disclosure = app.buttons["disclosure-\(role)-\(kind)"]
         scrollUntilHittable(disclosure)
         disclosure.tap()
+        XCTAssertEqual(disclosure.value as? String, "Expanded")
         let toggle = app.switches["grant-\(role)-\(action)-\(kind)"]
         scrollUntilHittable(toggle)
         // Tap the trailing edge so the switch itself, not the label, receives the tap.
@@ -523,13 +524,13 @@ final class SteadyUITests: XCTestCase {
             openTab("Control")
             XCTAssertTrue(app.staticTexts["The survivor stays in control"].waitForExistence(timeout: 10))
         }
-        try auditScene("control-permissions") {
-            openTab("Control")
-            scrollFullyIntoView(app.staticTexts["disclosure-caregiver-observations"])
-        }
         try auditScene("control-reset") {
             openTab("Control")
             scrollFullyIntoView(app.buttons["resetDemo"])
+        }
+        try auditScene("control-permissions") {
+            openTab("Control")
+            scrollFullyIntoView(app.buttons["disclosure-caregiver-observations"])
         }
         try auditScene("today-caregiver") {
             switchRole("Caregiver")

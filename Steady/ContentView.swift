@@ -782,6 +782,7 @@ private struct PDFPreview: UIViewRepresentable {
 struct SharingView: View {
     @EnvironmentObject private var store: AppStore
     @State private var reset = false
+    @State private var expandedKinds: [DemoRole: Set<RecordKind>] = [:]
     var body: some View {
         ScrollView {
             VStack(spacing: 18) {
@@ -801,17 +802,32 @@ struct SharingView: View {
                                 isHeading: true
                             )
                             ForEach(RecordKind.allCases) { kind in
-                                DisclosureGroup {
+                                let isExpanded = expandedKinds[target]?.contains(kind) == true
+                                Button {
+                                    if expandedKinds[target, default: []].remove(kind) == nil {
+                                        expandedKinds[target, default: []].insert(kind)
+                                    }
+                                } label: {
+                                    HStack {
+                                        Text(kind.title)
+                                        Spacer()
+                                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                                            .accessibilityHidden(true)
+                                    }
+                                    .frame(minHeight: 44)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+                                .accessibilityIdentifier("disclosure-\(target.rawValue)-\(kind.rawValue)")
+
+                                if isExpanded {
                                     ForEach(DemoAction.allCases) { action in
                                         Toggle(action.rawValue.capitalized, isOn: binding(target, kind, action))
                                             .frame(minHeight: 44)
                                             .accessibilityLabel("\(target.title) \(action.rawValue) \(kind.title)")
                                             .accessibilityIdentifier("grant-\(target.rawValue)-\(action.rawValue)-\(kind.rawValue)")
                                     }
-                                } label: {
-                                    Text(kind.title)
-                                        .frame(minHeight: 44)
-                                        .accessibilityIdentifier("disclosure-\(target.rawValue)-\(kind.rawValue)")
                                 }
                             }
                         }
