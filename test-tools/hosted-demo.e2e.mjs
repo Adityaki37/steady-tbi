@@ -28,6 +28,7 @@ const rpc = (role, name, body) => api(`rest/v1/rpc/${name}`, { ...auth(role), bo
 
 for (const role of roles) {
   const username = `qa-${role}-${run}`;
+  console.log(`Synthetic signup: ${username}`);
   const email = `${username}@steady-demo.example`;
   const profileRole = role === 'new-survivor' ? 'survivor' : role;
   expect(await api('functions/v1/demo-signup', { body: { username, password, role: profileRole } }), 201, `${role} signup`);
@@ -55,11 +56,21 @@ expect(await api('rest/v1/survivor_profiles?on_conflict=user_id', {
 }), 201, 'save profile');
 for (const role of memberRoles) {
   assert.deepEqual(expect(await api('rest/v1/circles?select=id', auth(role)), 200, 'pre-invitation circles'), []);
-  const code = expect(await rpc('survivor', 'invite_member', { c: circle, email: people[role].email, r: role }), 200, 'create invitation');
-  if (role === 'caregiver') expect(await rpc('clinician', 'accept_invite', { token: code }), 403, 'wrong user denied');
-  assert.equal(expect(await rpc(role, 'accept_invite', { token: code }), 200, 'accept invitation'), circle);
+  if (role === 'caregiver') {
+    const token = expect(await rpc('survivor', 'invite_member', { c: circle, email: people[role].email, r: role }), 200, 'create invitation');
+    expect(await rpc('clinician', 'accept_invite', { token }), 403, 'wrong recipient denied');
+    assert.equal(expect(await rpc(role, 'accept_invite', { token }), 200, 'accept invitation'), circle);
+    expect(await rpc(role, 'accept_invite', { token }), 403, 'invitation replay denied');
+  } else {
+    const code = expect(await rpc('survivor', 'create_invite_code', {
+      c: circle, r: role, name: 'Dr. Fictional Lee', details: 'Neurologist'
+    }), 200, 'create clinician care-team code');
+    assert.match(code, /^[2-9A-HJ-KM-NP-Z]{4}-[2-9A-HJ-KM-NP-Z]{4}$/);
+    expect(await rpc('caregiver', 'accept_invite_code', { code }), 403, 'wrong account role denied');
+    assert.equal(expect(await rpc(role, 'accept_invite_code', { code: code.toLowerCase().replace('-', ' ') }), 200, 'accept clinician care-team code'), circle);
+    assert.equal(expect(await rpc(role, 'accept_invite_code', { code }), 200, 'check code replay'), null);
+  }
   assert.equal(expect(await rpc(role, 'my_role', { c: circle }), 200, 'assigned circle role'), role);
-  expect(await rpc(role, 'accept_invite', { token: code }), 403, 'invitation replay denied');
   const records = expect(await api(`rest/v1/records?id=eq.${entry.id}&select=title`, auth(role)), 200, 'journal read');
   assert.deepEqual(records, role === 'caregiver' ? [] : [{ title: entry.title }]);
   assert.deepEqual(expect(await rpc(role, 'shared_survivor_profile', { c: circle }), 200, 'profile private by default'), []);
@@ -79,7 +90,21 @@ for (const role of ['clinician']) {
   const records = expect(await api(`rest/v1/records?id=eq.${entry.id}&select=title`, auth(role)), 200, 'role-based journal access');
   assert.deepEqual(records, []);
 }
-console.log('PASS: invitations, role-based journal grants, profile sharing and revocation for every member role');
+console.log('PASS: invitations, short care-team codes, journal grants, and profile sharing and revocation');
+
+const checkInPath = 'rest/v1/check_ins';
+for (const category of ['general', 'symptom_break']) {
+  const [checkIn] = expect(await api(checkInPath, {
+    ...auth('caregiver'), body: {
+      circle_id: circle, sender_id: people.caregiver.id, category, body: 'Fictional caregiver prompt'
+    }
+  }), 201, `save ${category} prompt`);
+  const prompt = `${checkInPath}?id=eq.${checkIn.id}`;
+  assert.deepEqual(expect(await api(`${prompt}&select=category`, auth('survivor')), 200, 'survivor sees prompt'), [{ category }]);
+  assert.deepEqual(expect(await api(prompt, auth('clinician')), 200, 'clinician cannot see private prompt'), []);
+  expect(await api(prompt, { ...auth('survivor'), method: 'DELETE', prefer: 'return=minimal' }), 204, 'survivor dismisses prompt');
+}
+console.log('PASS: caregiver check-in and break prompt reach the survivor and can be dismissed');
 
 const activity = { id: randomUUID(), user_id: people.survivor.id, activity: 'Fictional reading', started_at: new Date().toISOString(), duration_minutes: 20, fatigue: 3 };
 expect(await api('rest/v1/activity_logs', { ...auth('survivor'), body: activity }), 201, 'save private activity');
