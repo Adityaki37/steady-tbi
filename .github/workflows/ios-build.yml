@@ -51,6 +51,7 @@ jobs:
             -destination 'generic/platform=iOS Simulator' -derivedDataPath DerivedData \
             CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build.log | tail -150
       - name: App-hosted tests on a simulator
+        id: apphosted
         run: |
           set -o pipefail
           echo "Using simulator: $STEADY_SIMULATOR_UDID"
@@ -64,7 +65,17 @@ jobs:
           echo "=== APP_TESTS_TAIL ==="
           tail -40 test.log
           echo "APP_TESTS_EXIT=$rc"
+          BUILT_APP_PLIST=DerivedDataTest/Build/Products/Debug-iphonesimulator/Steady.app/Info.plist
+          echo "=== GENERATED_APPEARANCE_AND_EXPORT_SETTINGS ===" | tee -a test.log
+          plutil -p "$BUILT_APP_PLIST" | grep -E 'CFBundleIdentifier|UIDesignRequiresCompatibility|ITSAppUsesNonExemptEncryption' | tee -a test.log || true
           exit $rc
+      - name: Publish app-hosted failure log immediately
+        if: always() && steps.apphosted.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-app-hosted-failure-log-${{ github.run_attempt }}
+          path: test.log
+          retention-days: 7
       - name: UI tests (XCUITest) on a simulator
         id: uitest
         if: success() || failure()
@@ -85,6 +96,13 @@ jobs:
           tail -40 uitest.log
           echo "UI_TESTS_EXIT=$rc"
           exit $rc
+      - name: Publish UI failure log immediately
+        if: always() && steps.uitest.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-ui-failure-log-${{ github.run_attempt }}
+          path: uitest.log
+          retention-days: 7
       - name: Accessibility audit (XCUITest performAccessibilityAudit)
         id: a11y
         if: success() || failure()
@@ -107,6 +125,13 @@ jobs:
           tail -30 a11y.log
           echo "A11Y_TEST_EXIT=$rc"
           exit $rc
+      - name: Publish accessibility failure log immediately
+        if: always() && steps.a11y.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-accessibility-failure-log-${{ github.run_attempt }}
+          path: a11y.log
+          retention-days: 7
       - name: Run on simulator helper (scripts/run-on-mac.sh)
         id: runonmac
         if: success() || failure()
