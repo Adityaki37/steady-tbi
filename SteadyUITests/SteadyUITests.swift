@@ -330,7 +330,7 @@ final class SteadyUITests: XCTestCase {
         XCTAssertTrue(dialog.waitForExistence(timeout: 10), "Reset confirmation sheet missing")
         // SwiftUI may expose nested button wrappers for this one sheet action.
         // firstMatch is safe only inside the specific confirmation sheet.
-        let confirm = dialog.buttons["Reset demo"].firstMatch
+        let confirm = dialog.buttons["confirmResetDemo"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 10))
         confirm.tap()
         XCTAssertTrue(waitForDisappearance(dialog), "Reset confirmation did not close")
@@ -426,7 +426,8 @@ final class SteadyUITests: XCTestCase {
                 return true
             }
             count += 1
-            let line = "A11Y_ISSUE screen=\(name) type=\(issue.auditType.rawValue) compact=\(issue.compactDescription) detail=\(issue.detailedDescription) element=\(element)"
+            let frame = issue.element.map { String(describing: $0.frame) } ?? "none"
+            let line = "A11Y_ISSUE screen=\(name) type=\(issue.auditType.rawValue) compact=\(issue.compactDescription) detail=\(issue.detailedDescription) element=\(element) frame=\(frame)"
             print(line)
             if issue.auditType == .contrast, let target = issue.element {
                 let key = self.contrastKey(target)

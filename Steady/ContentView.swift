@@ -19,11 +19,13 @@ enum Palette {
 
 struct SectionHeader: View {
     let title: String
-    var pointSize: CGFloat? = nil
-    init(_ title: String, pointSize: CGFloat? = nil) { self.title = title; self.pointSize = pointSize }
+    init(_ title: String) { self.title = title }
     var body: some View {
-        Text(title).font(pointSize.map { Font.system(size: $0, weight: .semibold) } ?? .subheadline.weight(.semibold)).foregroundStyle(Palette.secondaryText)
+        Text(title)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Palette.secondaryText)
             .fixedSize(horizontal: false, vertical: true)
+            .textCase(nil)
     }
 }
 
@@ -568,8 +570,6 @@ struct RecordDetailView: View {
 struct EditorView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
-    // Scale from the editor's environment, outside Form's row typography.
-    @ScaledMetric(relativeTo: .body) private var explanatoryTextSize: CGFloat = 17
     let kind: RecordKind
     let existing: DemoRecord?
     @State private var title: String
@@ -596,7 +596,7 @@ struct EditorView: View {
                             Text("\(severity) of 5").font(.body).fixedSize(horizontal: false, vertical: true)
                         }.accessibilityIdentifier("intensityStepper")
                         Text("1 = mild · 5 = intense. This is a personal description, not a medical score.")
-                            .font(.system(size: explanatoryTextSize)).foregroundStyle(Palette.secondaryText).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("intensityExplanation")
+                            .font(.body).foregroundStyle(Palette.secondaryText).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("intensityExplanation")
                     }
                 }
                 Section { Text("Demo entries stay on this device.").font(.footnote).foregroundStyle(Palette.secondaryText) }
@@ -733,7 +733,6 @@ private struct PDFPreview: UIViewRepresentable {
 struct SharingView: View {
     @EnvironmentObject private var store: AppStore
     @State private var reset = false
-    @ScaledMetric(relativeTo: .subheadline) private var roleHeaderSize: CGFloat = 15
     var body: some View {
         List {
             Section {
@@ -752,11 +751,22 @@ struct SharingView: View {
                                 }
                             } label: { Text(kind.title).accessibilityIdentifier("disclosure-\(target.rawValue)-\(kind.rawValue)") }
                         }
-                    } header: { SectionHeader(target.title, pointSize: roleHeaderSize).accessibilityIdentifier("sharingRoleHeader-\(target.rawValue)") }
+                    } header: {
+                        SectionHeader(target.title)
+                            .accessibilityIdentifier("sharingRoleHeader-\(target.rawValue)")
+                    }
                 }
                 Section(secondary: "Start again") {
-                    Button("Reset demo", role: .destructive) { reset = true }.foregroundStyle(Palette.destructive).accessibilityIdentifier("resetDemo")
-                    Text("Restores example entries and default permissions, removes imported files, and clears the local check-in and notification.").font(.footnote).foregroundStyle(Palette.secondaryText)
+                    Button(role: .destructive) { reset = true } label: {
+                        Text("Reset demo")
+                            .font(.body)
+                            .foregroundStyle(Palette.destructive)
+                    }
+                    .accessibilityIdentifier("resetDemo")
+                    Text("Restores example entries and default permissions, removes imported files, and clears the local check-in and notification.")
+                        .font(.body)
+                        .foregroundStyle(Palette.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
                 Section { Label("Only the survivor can change access", systemImage: "lock.shield"); Text("Switch to Survivor to explore permission settings in this single-device demo.") }
@@ -767,7 +777,10 @@ struct SharingView: View {
             }
         }.modifier(ReadingScrollSurface()).navigationTitle("Your control")
             .confirmationDialog("Reset all demo data on this device?", isPresented: $reset, titleVisibility: .visible) {
-                Button("Reset demo", role: .destructive) { do { try store.reset() } catch { store.report(error) } }
+                Button("Reset demo", role: .destructive) {
+                    do { try store.reset() } catch { store.report(error) }
+                }
+                .accessibilityIdentifier("confirmResetDemo")
             }
     }
     private func binding(_ target: DemoRole, _ kind: RecordKind, _ action: DemoAction) -> Binding<Bool> {
