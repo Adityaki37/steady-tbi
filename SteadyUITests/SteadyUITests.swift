@@ -426,8 +426,7 @@ final class SteadyUITests: XCTestCase {
         var contrastFailures: Set<String> = []
         shot("audit-\(name)")
         print("A11Y_AUDIT_SCREEN begin \(name)")
-        do {
-        try app.performAccessibilityAudit { issue in
+        let recordIssue: (XCUIAccessibilityAuditIssue) -> Bool = { issue in
             let element = issue.element.map { String(describing: $0).replacingOccurrences(of: "\n", with: " ") } ?? "none"
             // Narrow filter for Dynamic Type findings on controls owned by the system, which UIKit caps and the app cannot scale:
             // the navigation-bar toolbar buttons (Cancel, Done, Save/saveEntry) and the Stepper's internal "N of 5" label.
@@ -446,26 +445,34 @@ final class SteadyUITests: XCTestCase {
                 // The audit also visits text outside the readable scroll viewport.
                 // Do not dismiss it: require a clean full audit of the exact same
                 // identified element while fully visible, or fail at the end.
-                if !self.fullyVisible(target), !target.label.isEmpty || !target.identifier.isEmpty {
+                if !target.label.isEmpty || !target.identifier.isEmpty {
                     let query = self.app.descendants(matching: target.elementType)
                     let identified = target.identifier.isEmpty ? query : query.matching(identifier: target.identifier)
-                    self.contrastRechecks[key] = identified.matching(NSPredicate(format: "label == %@", target.label)).firstMatch
-                    print("A11Y_RECHECK_REQUIRED screen=\(name) key=\(key) frame=\(target.frame) viewport=\(self.readingViewport())")
-                    return true
+                    let liveElement = identified.matching(NSPredicate(format: "label == %@", target.label)).firstMatch
+                    if !self.fullyVisible(liveElement) {
+                        self.contrastRechecks[key] = liveElement
+                        print("A11Y_RECHECK_REQUIRED screen=\(name) key=\(key) frame=\(liveElement.frame) viewport=\(self.readingViewport())")
+                        return true
+                    }
                 }
             }
             self.auditIssues.append(line)
             return true
         }
-        // A recheck is successful only after the full system audit completed
-        // without a contrast finding for that fully visible element.
-        for key in candidates.subtracting(contrastFailures) {
-            verifiedContrast.insert(key)
-            print("A11Y_RECHECK_PASS screen=\(name) key=\(key)")
-        }
+        do {
+            // Dynamic Type probes can change the scroll offset during an audit.
+            // Measure contrast against the original viewport before those probes run.
+            try app.performAccessibilityAudit(for: .contrast, recordIssue)
+            for key in candidates.subtracting(contrastFailures) {
+                verifiedContrast.insert(key)
+                print("A11Y_RECHECK_PASS screen=\(name) key=\(key)")
+            }
+            try app.performAccessibilityAudit(for: .all.subtracting(.contrast), recordIssue)
         } catch {
             let line = "A11Y_ISSUE screen=\(name) audit-error=\(error.localizedDescription)"
-            print(line); auditIssues.append(line); count += 1
+            print(line)
+            auditIssues.append(line)
+            count += 1
         }
         print("A11Y_AUDIT_SCREEN end \(name) issues=\(count)")
     }
@@ -516,6 +523,10 @@ final class SteadyUITests: XCTestCase {
             openTab("Control")
             XCTAssertTrue(app.staticTexts["The survivor stays in control"].waitForExistence(timeout: 10))
         }
+        try auditScene("control-permissions") {
+            openTab("Control")
+            scrollFullyIntoView(app.staticTexts["disclosure-caregiver-observations"])
+        }
         try auditScene("control-reset") {
             openTab("Control")
             scrollFullyIntoView(app.buttons["resetDemo"])
@@ -558,9 +569,16 @@ final class SteadyUITests: XCTestCase {
     private func scrollFullyIntoView(_ element: XCUIElement) {
         for _ in 0..<8 {
             if fullyVisible(element) && element.isHittable { return }
-            // List creates offscreen rows lazily: existence is checked after scrolling.
-            if element.exists && element.frame.minY < readingViewport().minY { app.swipeDown() }
-            else { app.swipeUp() }
+            let viewport = readingViewport()
+            let limit = viewport.height * 0.45
+            // List creates some rows lazily. Advance by part of a viewport until
+            // the target exists and then bring it toward the middle.
+            let distance = element.exists ? element.frame.midY - viewport.midY : limit
+            let offset = min(limit, max(-limit, distance))
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            let start = origin.withOffset(CGVector(dx: viewport.midX, dy: viewport.midY))
+            let end = start.withOffset(CGVector(dx: 0, dy: -offset))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0)
         }
         XCTFail("Control did not become fully visible: \(element)")
     }

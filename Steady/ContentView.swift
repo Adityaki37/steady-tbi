@@ -55,6 +55,7 @@ private struct ScalableLabel: UIViewRepresentable {
     func updateUIView(_ label: UILabel, context: Context) {
         label.text = text
         label.textColor = UIColor(Palette.secondaryText)
+        label.backgroundColor = UIColor(Palette.surface)
         label.font = .preferredFont(forTextStyle: style, compatibleWith: label.traitCollection)
         label.accessibilityIdentifier = identifier
         label.accessibilityTraits = isHeading ? [.staticText, .header] : .staticText
@@ -648,7 +649,6 @@ struct EditorView: View {
                 Section { Text("Demo entries stay on this device.").font(.footnote).foregroundStyle(Palette.secondaryText) }
                 if let errorMessage { Section { Text(errorMessage).foregroundStyle(.red).accessibilityAddTraits(.isStaticText) } }
             }
-            .modifier(ReadingScrollSurface())
             .navigationTitle(existing == nil ? "Add entry" : "Edit entry")
             .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
