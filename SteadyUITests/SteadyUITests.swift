@@ -475,10 +475,10 @@ final class SteadyUITests: XCTestCase {
         try auditScene("today-survivor-summary") { scrollFullyIntoView(app.buttons["openClinicianSummary"]) }
         try auditScene("today-survivor-primary") { scrollFullyIntoView(app.buttons["primaryAddButton"]) }
         try auditScene("editor-sheet", after: {
-            let cancel = app.buttons["Cancel"]
+            let cancel = self.app.buttons["Cancel"]
             XCTAssertTrue(cancel.waitForExistence(timeout: 5))
             cancel.tap()
-            XCTAssertTrue(app.buttons["primaryAddButton"].waitForExistence(timeout: 10), "Editor did not close")
+            XCTAssertTrue(self.app.buttons["primaryAddButton"].waitForExistence(timeout: 10), "Editor did not close")
         }) {
             app.buttons["primaryAddButton"].tap()
             XCTAssertTrue(app.textFields["entryTitle"].waitForExistence(timeout: 10), "Editor did not open")
@@ -492,8 +492,8 @@ final class SteadyUITests: XCTestCase {
             XCTAssertTrue(app.buttons["previewFile"].waitForExistence(timeout: 10), "Sample MRI row missing")
         }
         try auditScene("file-preview", after: {
-            app.navigationBars["File preview"].buttons["Done"].tap()
-            XCTAssertTrue(app.navigationBars["File preview"].waitForNonExistence(timeout: 10), "Preview sheet did not close")
+            self.app.navigationBars["File preview"].buttons["Done"].tap()
+            XCTAssertTrue(self.app.navigationBars["File preview"].waitForNonExistence(timeout: 10), "Preview sheet did not close")
         }) {
             openTab("Files")
             app.buttons["previewFile"].tap()
