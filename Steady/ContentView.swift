@@ -630,7 +630,10 @@ struct EditorView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section(secondary: kind.title) {
+                Section {
+                    Text(kind.title)
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
                     TextField("Short title", text: $title, prompt: Text("Short title").foregroundStyle(Palette.secondaryText)).accessibilityLabel("Entry title").accessibilityIdentifier("entryTitle")
                     TextField("What did you notice?", text: $bodyText, prompt: Text("What did you notice?").foregroundStyle(Palette.secondaryText), axis: .vertical).lineLimit(4...10).accessibilityIdentifier("entryBody")
                     Text("\(title.count)/100 title · \(bodyText.count)/3,000 note").font(.caption).foregroundStyle(Palette.secondaryText)
@@ -810,6 +813,7 @@ struct SharingView: View {
                                 } label: {
                                     HStack {
                                         Text(kind.title)
+                                            .accessibilityIdentifier("disclosure-label-\(target.rawValue)-\(kind.rawValue)")
                                         Spacer()
                                         Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                                             .accessibilityHidden(true)
@@ -866,6 +870,7 @@ struct SharingView: View {
                     Text("Data is saved locally with iOS file protection and excluded from app backup. This is a prototype, not a production medical record or privacy system.")
                         .font(.footnote)
                         .foregroundStyle(Palette.secondaryText)
+                        .accessibilityIdentifier("demoDataPrivacy")
                 }
             }
             .padding(20)

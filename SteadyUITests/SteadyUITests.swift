@@ -413,7 +413,8 @@ final class SteadyUITests: XCTestCase {
     private func fullyVisible(_ element: XCUIElement) -> Bool {
         // Visibility is geometric. A disabled but visible control must still
         // pass contrast, even though it cannot be tapped.
-        element.exists && !element.frame.isEmpty && readingViewport().contains(element.frame)
+        let readableArea = readingViewport().insetBy(dx: 0, dy: 24)
+        return element.exists && !element.frame.isEmpty && readableArea.contains(element.frame)
     }
 
     /// Runs the system accessibility audit on the current screen. Every issue is printed with the
@@ -531,6 +532,14 @@ final class SteadyUITests: XCTestCase {
         try auditScene("control-permissions") {
             openTab("Control")
             scrollFullyIntoView(app.buttons["disclosure-caregiver-observations"])
+        }
+        try auditScene("control-clinician-permissions") {
+            openTab("Control")
+            scrollFullyIntoView(app.buttons["disclosure-clinician-notes"])
+        }
+        try auditScene("control-about") {
+            openTab("Control")
+            scrollFullyIntoView(app.staticTexts["demoDataPrivacy"])
         }
         try auditScene("today-caregiver") {
             switchRole("Caregiver")
