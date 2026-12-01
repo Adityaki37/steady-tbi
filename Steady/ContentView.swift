@@ -7,6 +7,12 @@ import CoreText
 enum Palette {
     static let background = Color(uiColor: .systemGroupedBackground)
     static let surface = Color(uiColor: .secondarySystemGroupedBackground)
+    static let primaryFill = Color("AccentColor")
+    static let primaryText = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.04, green: 0.13, blue: 0.11, alpha: 1)
+            : .white
+    })
     // Accessible secondary text (>= 7:1 on both grouped surfaces, light and dark). Replaces .secondary.
     static let secondaryText = Color("SecondaryText")
     // Keep destructive actions red, with AA contrast for body-size labels.
@@ -133,16 +139,19 @@ struct ContentView: View {
 // Filled primary button with readable text in both appearances. The dark-mode
 // accent is a light mint, so white text there would fall far below WCAG AA.
 struct PrimaryButtonStyle: ButtonStyle {
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.body.weight(.semibold))
-            .foregroundStyle(scheme == .dark ? Color(red: 0.04, green: 0.13, blue: 0.11) : .white)
-            .padding(.horizontal, 20).padding(.vertical, 14)
+            .foregroundStyle(enabled ? Palette.primaryText : Palette.secondaryText)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
             .frame(minHeight: 44)
-            .background(Color.accentColor.opacity(enabled ? (configuration.isPressed ? 0.8 : 1) : 0.4),
-                        in: RoundedRectangle(cornerRadius: 12))
+            .background {
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(enabled ? Palette.primaryFill : Palette.surface)
+                    .brightness(configuration.isPressed ? -0.05 : 0)
+            }
     }
 }
 
@@ -601,7 +610,10 @@ struct EditorView: View {
                 }
                 Section { Text("Demo entries stay on this device.").font(.footnote).foregroundStyle(Palette.secondaryText) }
                 if let errorMessage { Section { Text(errorMessage).foregroundStyle(.red).accessibilityAddTraits(.isStaticText) } }
-            }.navigationTitle(existing == nil ? "Add entry" : "Edit entry").navigationBarTitleDisplayMode(.inline)
+            }
+            .modifier(ReadingScrollSurface())
+            .navigationTitle(existing == nil ? "Add entry" : "Edit entry")
+            .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) {
@@ -775,7 +787,10 @@ struct SharingView: View {
                 Text("No accounts, backend, sensor prediction, real patient data, or cross-device messaging. This switcher demonstrates permissions; it does not authenticate anyone who holds the phone.")
                 Text("Data is saved locally with iOS file protection and excluded from app backup. This is a prototype, not a production medical record or privacy system.").font(.footnote).foregroundStyle(Palette.secondaryText)
             }
-        }.modifier(ReadingScrollSurface()).navigationTitle("Your control")
+        }
+        .modifier(ReadingScrollSurface())
+        .navigationTitle("Your control")
+        .navigationBarTitleDisplayMode(.inline)
             .confirmationDialog("Reset all demo data on this device?", isPresented: $reset, titleVisibility: .visible) {
                 Button("Reset demo", role: .destructive) {
                     do { try store.reset() } catch { store.report(error) }
