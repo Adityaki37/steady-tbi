@@ -31,14 +31,14 @@ jobs:
           PY
       - name: Exercise the symptom editor and Control at larger text sizes
         run: |
+          set -o pipefail
           rc=0
           xcodebuild -project Steady.xcodeproj -scheme Steady \
             -destination "platform=iOS Simulator,id=$STEADY_SIMULATOR_UDID" \
-            -parallel-testing-enabled NO -resultBundlePath DynamicType.xcresult \
+            -resultBundlePath DynamicType.xcresult \
             -only-testing:SteadyUITests/SteadyUITests/testEditorAndControlTextGrowWithDynamicType \
             CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
-            test > dynamic-type.log 2>&1 || rc=$?
-          grep -E 'error:|Test Case |Executed .* tests?|TEST (SUCCEEDED|FAILED)' dynamic-type.log || true
+            test 2>&1 | tee dynamic-type.log | awk '/error:|Test Case |Executed .* tests?|TEST (SUCCEEDED|FAILED)/ {print; fflush()}' || rc=$?
           tail -35 dynamic-type.log
           exit "$rc"
       - uses: actions/upload-artifact@v4
