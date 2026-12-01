@@ -50,6 +50,28 @@ jobs:
           xcodebuild -project Steady.xcodeproj -scheme Steady -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath DerivedData \
             CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build.log | tail -150
+      - name: Accessibility audit (XCUITest performAccessibilityAudit)
+        id: a11y
+        if: success() || failure()
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          rm -rf A11yAudit.xcresult
+          echo "Using simulator: $STEADY_SIMULATOR_UDID"
+          rc=0
+          xcodebuild -project Steady.xcodeproj -scheme Steady \
+            -destination "platform=iOS Simulator,id=$STEADY_SIMULATOR_UDID" -derivedDataPath DerivedDataUITest \
+            -resultBundlePath A11yAudit.xcresult \
+            -only-testing:SteadyUITests/SteadyUITests/testAccessibilityAudit \
+            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= test > a11y.log 2>&1 || rc=$?
+          echo "=== A11Y_AUDIT_REPORT (full log, filtered) ==="
+          grep -E "A11Y_AUDIT_SCREEN|A11Y_ISSUE|A11Y_AUDIT_TOTAL|A11Y_RECHECK" a11y.log || echo "A11Y: no audit markers found"
+          echo "=== A11Y_TESTS_SUMMARY ==="
+          grep -E "error: |XCTAssert|failed \(|Test Case .*(passed|failed|skipped)|Executed [0-9]+ test|TEST (SUCCEEDED|FAILED)" a11y.log || true
+          echo "=== A11Y_TAIL ==="
+          tail -30 a11y.log
+          echo "A11Y_TEST_EXIT=$rc"
+          exit $rc
       - name: App-hosted tests on a simulator
         run: |
           set -o pipefail
@@ -84,28 +106,6 @@ jobs:
           echo "=== UI_TESTS_TAIL ==="
           tail -40 uitest.log
           echo "UI_TESTS_EXIT=$rc"
-          exit $rc
-      - name: Accessibility audit (XCUITest performAccessibilityAudit)
-        id: a11y
-        if: success() || failure()
-        continue-on-error: true
-        run: |
-          set -o pipefail
-          rm -rf A11yAudit.xcresult
-          echo "Using simulator: $STEADY_SIMULATOR_UDID"
-          rc=0
-          xcodebuild -project Steady.xcodeproj -scheme Steady \
-            -destination "platform=iOS Simulator,id=$STEADY_SIMULATOR_UDID" -derivedDataPath DerivedDataUITest \
-            -resultBundlePath A11yAudit.xcresult \
-            -only-testing:SteadyUITests/SteadyUITests/testAccessibilityAudit \
-            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= test > a11y.log 2>&1 || rc=$?
-          echo "=== A11Y_AUDIT_REPORT (full log, filtered) ==="
-          grep -E "A11Y_AUDIT_SCREEN|A11Y_ISSUE|A11Y_AUDIT_TOTAL|A11Y_RECHECK" a11y.log || echo "A11Y: no audit markers found"
-          echo "=== A11Y_TESTS_SUMMARY ==="
-          grep -E "error: |XCTAssert|failed \(|Test Case .*(passed|failed|skipped)|Executed [0-9]+ test|TEST (SUCCEEDED|FAILED)" a11y.log || true
-          echo "=== A11Y_TAIL ==="
-          tail -30 a11y.log
-          echo "A11Y_TEST_EXIT=$rc"
           exit $rc
       - name: Run on simulator helper (scripts/run-on-mac.sh)
         id: runonmac
@@ -235,14 +235,13 @@ jobs:
           path: |
             build.log
             test.log
-      - name: Fail if UI tests failed
-        if: steps.uitest.outcome == 'failure'
+      - name: Fail if UI tests or accessibility audit failed
+        if: steps.uitest.outcome == 'failure' || steps.a11y.outcome == 'failure'
         run: |
-          echo "UI tests failed; see ui-test-results and uitest.log"
+          echo "UI tests or accessibility audit failed. See the ui-test-results artifact."
           exit 1
       - name: Report accessibility audit and run-on-mac results
         if: always()
         run: |
           echo "A11Y_STEP_OUTCOME=${{ steps.a11y.outcome }}"
           echo "RUN_ON_MAC_STEP_OUTCOME=${{ steps.runonmac.outcome }}"
-          if [ "${{ steps.a11y.outcome }}" = failure ]; then echo "::warning::Accessibility audit reported issues (non-gating until a baseline is triaged); see A11Y_ISSUE lines above"; fi

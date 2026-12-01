@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import SteadyCore
 import UniformTypeIdentifiers
 import PDFKit
@@ -32,6 +33,37 @@ struct SectionHeader: View {
             .foregroundStyle(Palette.secondaryText)
             .fixedSize(horizontal: false, vertical: true)
             .textCase(nil)
+    }
+}
+
+/// Expose the system's preferred font directly to the accessibility engine.
+private struct ScalableLabel: UIViewRepresentable {
+    let text: String
+    let identifier: String
+    var style: UIFont.TextStyle = .body
+    var isHeading = false
+
+    func makeUIView(context: Context) -> UILabel {
+        let label = UILabel()
+        label.numberOfLines = 0
+        label.adjustsFontForContentSizeCategory = true
+        label.isAccessibilityElement = true
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return label
+    }
+
+    func updateUIView(_ label: UILabel, context: Context) {
+        label.text = text
+        label.textColor = UIColor(Palette.secondaryText)
+        label.font = .preferredFont(forTextStyle: style, compatibleWith: label.traitCollection)
+        label.accessibilityIdentifier = identifier
+        label.accessibilityTraits = isHeading ? [.staticText, .header] : .staticText
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView label: UILabel, context: Context) -> CGSize? {
+        guard let width = proposal.width else { return nil }
+        let height = label.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        return CGSize(width: width, height: height)
     }
 }
 
@@ -179,7 +211,10 @@ struct HomeView: View {
                     .accessibilityAddTraits(.isHeader)
                 Text("Notice how you feel and leave a useful note for your circle.").foregroundStyle(Palette.secondaryText)
                 Card {
-                    Label("\(store.role.title) view", systemImage: store.role.contribution.symbol).font(.headline)
+                    Label("\(store.role.title) view", systemImage: store.role.contribution.symbol)
+                        .font(.headline)
+                        .foregroundStyle(Color(uiColor: .label))
+                        .background(Palette.surface)
                     Text(roleDescription)
                     if store.can(store.role.contribution, .add) {
                         Button(contributionTitle) { editor = true }
@@ -604,8 +639,10 @@ struct EditorView: View {
                         Stepper(value: $severity, in: 1...5) {
                             Text("\(severity) of 5").font(.body).fixedSize(horizontal: false, vertical: true)
                         }.accessibilityIdentifier("intensityStepper")
-                        Text("1 = mild · 5 = intense. This is a personal description, not a medical score.")
-                            .font(.body).foregroundStyle(Palette.secondaryText).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("intensityExplanation")
+                        ScalableLabel(
+                            text: "1 = mild · 5 = intense. This is a personal description, not a medical score.",
+                            identifier: "intensityExplanation"
+                        )
                     }
                 }
                 Section { Text("Demo entries stay on this device.").font(.footnote).foregroundStyle(Palette.secondaryText) }
@@ -746,57 +783,87 @@ struct SharingView: View {
     @EnvironmentObject private var store: AppStore
     @State private var reset = false
     var body: some View {
-        List {
-            Section {
-                Text("The survivor stays in control").font(.headline)
-                Text("Read and add are independent. Editing or deleting also requires read access. A granted edit/delete permission covers all entries of that type, not just the role’s own entries.")
-            }
-            if store.role == .survivor {
-                ForEach(DemoRole.allCases.filter { $0 != .survivor }) { target in
-                    Section {
-                        ForEach(RecordKind.allCases) { kind in
-                            DisclosureGroup {
-                                ForEach(DemoAction.allCases) { action in
-                                    Toggle(action.rawValue.capitalized, isOn: binding(target, kind, action))
-                                        .accessibilityLabel("\(target.title) \(action.rawValue) \(kind.title)")
-                                        .accessibilityIdentifier("grant-\(target.rawValue)-\(action.rawValue)-\(kind.rawValue)")
+        ScrollView {
+            VStack(spacing: 18) {
+                Card {
+                    Text("The survivor stays in control")
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("Read and add are independent. Editing or deleting also requires read access. A granted edit/delete permission covers all entries of that type, not just the role’s own entries.")
+                }
+                if store.role == .survivor {
+                    ForEach(DemoRole.allCases.filter { $0 != .survivor }) { target in
+                        Card {
+                            ScalableLabel(
+                                text: target.title,
+                                identifier: "sharingRoleHeader-\(target.rawValue)",
+                                style: .headline,
+                                isHeading: true
+                            )
+                            ForEach(RecordKind.allCases) { kind in
+                                DisclosureGroup {
+                                    ForEach(DemoAction.allCases) { action in
+                                        Toggle(action.rawValue.capitalized, isOn: binding(target, kind, action))
+                                            .frame(minHeight: 44)
+                                            .accessibilityLabel("\(target.title) \(action.rawValue) \(kind.title)")
+                                            .accessibilityIdentifier("grant-\(target.rawValue)-\(action.rawValue)-\(kind.rawValue)")
+                                    }
+                                } label: {
+                                    Text(kind.title)
+                                        .frame(minHeight: 44)
+                                        .accessibilityIdentifier("disclosure-\(target.rawValue)-\(kind.rawValue)")
                                 }
-                            } label: { Text(kind.title).accessibilityIdentifier("disclosure-\(target.rawValue)-\(kind.rawValue)") }
+                            }
                         }
-                    } header: {
-                        SectionHeader(target.title)
-                            .accessibilityIdentifier("sharingRoleHeader-\(target.rawValue)")
+                    }
+                    Card {
+                        Text("Start again")
+                            .font(.headline)
+                            .accessibilityAddTraits(.isHeader)
+                        ScalableLabel(
+                            text: "Restores example entries and default permissions, removes imported files, and clears the local check-in and notification.",
+                            identifier: "resetDemoDescription"
+                        )
+                        Button(role: .destructive) { reset = true } label: {
+                            Text("Reset demo")
+                                .font(.title3.weight(.semibold))
+                                .foregroundStyle(Palette.destructive)
+                                .padding(.vertical, 8)
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("resetDemo")
+                    }
+                } else {
+                    Card {
+                        Label("Only the survivor can change access", systemImage: "lock.shield")
+                            .font(.headline)
+                        Text("Switch to Survivor to explore permission settings in this single-device demo.")
                     }
                 }
-                Section(secondary: "Start again") {
-                    Button(role: .destructive) { reset = true } label: {
-                        Text("Reset demo")
-                            .font(.body)
-                            .foregroundStyle(Palette.destructive)
-                    }
-                    .accessibilityIdentifier("resetDemo")
-                    Text("Restores example entries and default permissions, removes imported files, and clears the local check-in and notification.")
-                        .font(.body)
+                Card {
+                    Text("About this demo")
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("No accounts, backend, sensor prediction, real patient data, or cross-device messaging. This switcher demonstrates permissions; it does not authenticate anyone who holds the phone.")
+                    Text("Data is saved locally with iOS file protection and excluded from app backup. This is a prototype, not a production medical record or privacy system.")
+                        .font(.footnote)
                         .foregroundStyle(Palette.secondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
-            } else {
-                Section { Label("Only the survivor can change access", systemImage: "lock.shield"); Text("Switch to Survivor to explore permission settings in this single-device demo.") }
             }
-            Section(secondary: "About this demo") {
-                Text("No accounts, backend, sensor prediction, real patient data, or cross-device messaging. This switcher demonstrates permissions; it does not authenticate anyone who holds the phone.")
-                Text("Data is saved locally with iOS file protection and excluded from app backup. This is a prototype, not a production medical record or privacy system.").font(.footnote).foregroundStyle(Palette.secondaryText)
-            }
+            .padding(20)
         }
         .modifier(ReadingScrollSurface())
+        .background(Palette.background)
         .navigationTitle("Your control")
         .navigationBarTitleDisplayMode(.inline)
-            .confirmationDialog("Reset all demo data on this device?", isPresented: $reset, titleVisibility: .visible) {
-                Button("Reset demo", role: .destructive) {
-                    do { try store.reset() } catch { store.report(error) }
-                }
-                .accessibilityIdentifier("confirmResetDemo")
+        .confirmationDialog("Reset all demo data on this device?", isPresented: $reset, titleVisibility: .visible) {
+            Button("Reset demo", role: .destructive) {
+                do { try store.reset() } catch { store.report(error) }
             }
+            .accessibilityIdentifier("confirmResetDemo")
+        }
     }
     private func binding(_ target: DemoRole, _ kind: RecordKind, _ action: DemoAction) -> Binding<Bool> {
         Binding(get: { (try? store.grants()[target]?[kind]?[action]) ?? false }, set: { value in

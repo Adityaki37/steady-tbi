@@ -349,7 +349,7 @@ final class SteadyUITests: XCTestCase {
 
     // MARK: Accessibility audit
 
-    func testEditorExplanationAndSharingHeaderGrowWithDynamicType() {
+    func testEditorAndControlTextGrowWithDynamicType() {
         launch()
         app.buttons["primaryAddButton"].tap()
         let explanation = app.staticTexts["intensityExplanation"].firstMatch
@@ -360,6 +360,12 @@ final class SteadyUITests: XCTestCase {
         let header = app.staticTexts["sharingRoleHeader-clinician"].firstMatch
         scrollFullyIntoView(header)
         let normalHeaderHeight = header.frame.height
+        let resetDescription = app.staticTexts["resetDemoDescription"]
+        let resetButton = app.buttons["resetDemo"]
+        scrollFullyIntoView(resetDescription)
+        let normalResetDescriptionHeight = resetDescription.frame.height
+        scrollFullyIntoView(resetButton)
+        let normalResetButtonHeight = resetButton.frame.height
 
         launch(extraArguments: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"])
         scrollFullyIntoView(app.buttons["primaryAddButton"])
@@ -372,6 +378,11 @@ final class SteadyUITests: XCTestCase {
         scrollFullyIntoView(header)
         XCTAssertGreaterThan(header.frame.height, normalHeaderHeight, "Role header must grow at accessibility text sizes")
         shot("sharing-header-accessibility-xl")
+        scrollFullyIntoView(resetDescription)
+        XCTAssertGreaterThan(resetDescription.frame.height, normalResetDescriptionHeight, "Reset instructions must grow at accessibility text sizes")
+        scrollFullyIntoView(resetButton)
+        XCTAssertGreaterThan(resetButton.frame.height, normalResetButtonHeight, "Reset action must grow at accessibility text sizes")
+        shot("reset-accessibility-xl")
     }
 
     private var auditIssues: [String] = []
