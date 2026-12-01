@@ -272,6 +272,7 @@ struct HomeView: View {
                 Card {
                     Label("You decide what is shared", systemImage: "hand.raised").font(.headline)
                     Text("The survivor controls history access and contributions separately. A caregiver can add observations without seeing symptom history.")
+                        .accessibilityIdentifier("demoSharingExplanation")
                 }
             }.padding(20)
         }.modifier(ReadingScrollSurface()).background(Palette.background).navigationTitle("Today").navigationBarTitleDisplayMode(.inline)
@@ -641,7 +642,7 @@ struct EditorView: View {
                 if kind == .symptoms {
                     Section(secondary: "Self-reported intensity") {
                         Stepper(value: $severity, in: 1...5) {
-                            Text("\(severity) of 5").font(.body).fixedSize(horizontal: false, vertical: true)
+                            ScalableLabel(text: "\(severity) of 5", identifier: "intensityValue")
                         }.accessibilityIdentifier("intensityStepper")
                         ScalableLabel(
                             text: "1 = mild · 5 = intense. This is a personal description, not a medical score.",

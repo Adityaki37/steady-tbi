@@ -356,6 +356,9 @@ final class SteadyUITests: XCTestCase {
         let explanation = app.staticTexts["intensityExplanation"].firstMatch
         scrollFullyIntoView(explanation)
         let normalExplanationHeight = explanation.frame.height
+        let intensityValue = app.staticTexts["intensityValue"]
+        scrollFullyIntoView(intensityValue)
+        let normalIntensityHeight = intensityValue.frame.height
         app.buttons["Cancel"].tap()
         openTab("Control")
         let header = app.staticTexts["sharingRoleHeader-clinician"].firstMatch
@@ -374,6 +377,8 @@ final class SteadyUITests: XCTestCase {
         scrollFullyIntoView(explanation)
         XCTAssertGreaterThan(explanation.frame.height, normalExplanationHeight, "Intensity explanation must grow at accessibility text sizes")
         shot("editor-explanation-accessibility-xl")
+        scrollFullyIntoView(intensityValue)
+        XCTAssertGreaterThan(intensityValue.frame.height, normalIntensityHeight, "Intensity value must grow at accessibility text sizes")
         app.buttons["Cancel"].tap()
         openTab("Control")
         scrollFullyIntoView(header)
@@ -494,6 +499,9 @@ final class SteadyUITests: XCTestCase {
         // one scene's font/layout probes from contaminating a later scene.
         try auditScene("today-survivor") { }
         try auditScene("today-survivor-summary") { scrollFullyIntoView(app.buttons["openClinicianSummary"]) }
+        try auditScene("today-survivor-sharing") {
+            scrollFullyIntoView(app.staticTexts["demoSharingExplanation"])
+        }
         try auditScene("today-survivor-primary") { scrollFullyIntoView(app.buttons["primaryAddButton"]) }
         try auditScene("editor-sheet", after: {
             let cancel = self.app.buttons["Cancel"]
