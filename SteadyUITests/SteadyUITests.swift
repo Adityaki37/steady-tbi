@@ -272,18 +272,23 @@ final class SteadyUITests: XCTestCase {
         shot("08-caregiver-history-private")
         // Suggest a check-in and a break; the survivor sees the card and can dismiss it.
         openTab("Today")
-        let suggest = app.buttons["Suggest a check-in"]
+        let suggest = app.buttons["suggestCheckIn"]
         scrollUntilHittable(suggest)
         suggest.tap()
         // The app confirms with a modal alert that covers the Today screen until dismissed.
         dismissAlert(expectingTitle: "Check-in saved", screenshot: "09a-caregiver-checkin-saved")
-        let breakButton = app.buttons["Suggest taking a break"]
+        // Verify the general prompt before the break prompt replaces it.
+        switchRole("Survivor")
+        XCTAssertTrue(element(containing: "Your demo caregiver suggested a check-in.").waitForExistence(timeout: 10), "General check-in was not saved")
+        switchRole("Caregiver")
+        let breakButton = app.buttons["suggestBreak"]
         scrollUntilHittable(breakButton)
         breakButton.tap()
         dismissAlert(expectingTitle: "Prompt saved", screenshot: "09-caregiver-suggested")
         switchRole("Survivor")
         let card = element(containing: "A gentle check-in")
         XCTAssertTrue(card.waitForExistence(timeout: 10), "Survivor should see the check-in card")
+        XCTAssertTrue(element(containing: "Your demo caregiver noticed a possible symptom").waitForExistence(timeout: 10), "Break prompt was not saved")
         shot("10-survivor-checkin-card")
         let dismiss = app.buttons["Dismiss check-in"]
         scrollUntilHittable(dismiss)
@@ -321,9 +326,14 @@ final class SteadyUITests: XCTestCase {
         let reset = app.buttons["resetDemo"]
         scrollUntilHittable(reset)
         reset.tap()
-        let confirm = app.buttons["Reset demo"]
+        let dialog = app.sheets["Reset all demo data on this device?"]
+        XCTAssertTrue(dialog.waitForExistence(timeout: 10), "Reset confirmation sheet missing")
+        // SwiftUI may expose nested button wrappers for this one sheet action.
+        // firstMatch is safe only inside the specific confirmation sheet.
+        let confirm = dialog.buttons["Reset demo"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 10))
         confirm.tap()
+        XCTAssertTrue(waitForDisappearance(dialog), "Reset confirmation did not close")
         openTab("Journal")
         XCTAssertTrue(element(containing: "Noise felt tiring").waitForExistence(timeout: 10), "Seed entry not restored")
         XCTAssertFalse(element(containing: "Temporary entry").exists, "Added entry survived reset")
@@ -339,7 +349,60 @@ final class SteadyUITests: XCTestCase {
 
     // MARK: Accessibility audit
 
+    func testEditorExplanationAndSharingHeaderGrowWithDynamicType() {
+        launch()
+        app.buttons["primaryAddButton"].tap()
+        let explanation = app.staticTexts["intensityExplanation"].firstMatch
+        scrollFullyIntoView(explanation)
+        let normalExplanationHeight = explanation.frame.height
+        app.buttons["Cancel"].tap()
+        openTab("Control")
+        let header = app.staticTexts["sharingRoleHeader-clinician"].firstMatch
+        scrollFullyIntoView(header)
+        let normalHeaderHeight = header.frame.height
+
+        launch(extraArguments: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"])
+        scrollFullyIntoView(app.buttons["primaryAddButton"])
+        app.buttons["primaryAddButton"].tap()
+        scrollFullyIntoView(explanation)
+        XCTAssertGreaterThan(explanation.frame.height, normalExplanationHeight, "Intensity explanation must grow at accessibility text sizes")
+        shot("editor-explanation-accessibility-xl")
+        app.buttons["Cancel"].tap()
+        openTab("Control")
+        scrollFullyIntoView(header)
+        XCTAssertGreaterThan(header.frame.height, normalHeaderHeight, "Role header must grow at accessibility text sizes")
+        shot("sharing-header-accessibility-xl")
+    }
+
     private var auditIssues: [String] = []
+    private var contrastRechecks: [String: XCUIElement] = [:]
+    private var verifiedContrast: Set<String> = []
+
+    private func contrastKey(_ element: XCUIElement) -> String {
+        "\(element.elementType.rawValue)|\(element.identifier)|\(element.label)|enabled=\(element.isEnabled)|selected=\(element.isSelected)"
+    }
+
+    private func readingViewport() -> CGRect {
+        var area = app.windows.firstMatch.frame
+        // The account navigation bar can remain behind the full-screen demo.
+        // Use the last presented bar; container isHittable is not a visibility test.
+        if let navigation = app.navigationBars.allElementsBoundByIndex.last(where: { !$0.frame.isEmpty && $0.frame.intersects(area) }) {
+            let top = navigation.frame.maxY
+            area.size.height -= max(0, top - area.minY)
+            area.origin.y = max(area.minY, top)
+        }
+        let tabs = app.tabBars.firstMatch
+        if tabs.exists && tabs.buttons.firstMatch.exists && tabs.buttons.firstMatch.isHittable {
+            area.size.height = min(area.maxY, tabs.frame.minY) - area.minY
+        }
+        return area
+    }
+
+    private func fullyVisible(_ element: XCUIElement) -> Bool {
+        // Visibility is geometric. A disabled but visible control must still
+        // pass contrast, even though it cannot be tapped.
+        element.exists && !element.frame.isEmpty && readingViewport().contains(element.frame)
+    }
 
     /// Runs the system accessibility audit on the current screen. Every issue is printed with the
     /// stable marker A11Y_ISSUE (screen, type, compact description, element) so it appears in CI logs.
@@ -348,7 +411,11 @@ final class SteadyUITests: XCTestCase {
     @available(iOS 17.0, *)
     private func auditCurrentScreen(_ name: String) throws {
         var count = 0
+        let candidates = Set(contrastRechecks.filter { fullyVisible($0.value) && contrastKey($0.value) == $0.key }.map { $0.key })
+        var contrastFailures: Set<String> = []
+        shot("audit-\(name)")
         print("A11Y_AUDIT_SCREEN begin \(name)")
+        do {
         try app.performAccessibilityAudit { issue in
             let element = issue.element.map { String(describing: $0).replacingOccurrences(of: "\n", with: " ") } ?? "none"
             // Narrow filter for Dynamic Type findings on controls owned by the system, which UIKit caps and the app cannot scale:
@@ -361,8 +428,32 @@ final class SteadyUITests: XCTestCase {
             count += 1
             let line = "A11Y_ISSUE screen=\(name) type=\(issue.auditType.rawValue) compact=\(issue.compactDescription) detail=\(issue.detailedDescription) element=\(element)"
             print(line)
+            if issue.auditType == .contrast, let target = issue.element {
+                let key = self.contrastKey(target)
+                contrastFailures.insert(key)
+                // The audit also visits text outside the readable scroll viewport.
+                // Do not dismiss it: require a clean full audit of the exact same
+                // identified element while fully visible, or fail at the end.
+                if !self.fullyVisible(target), !target.label.isEmpty || !target.identifier.isEmpty {
+                    let query = self.app.descendants(matching: target.elementType)
+                    let identified = target.identifier.isEmpty ? query : query.matching(identifier: target.identifier)
+                    self.contrastRechecks[key] = identified.matching(NSPredicate(format: "label == %@", target.label)).firstMatch
+                    print("A11Y_RECHECK_REQUIRED screen=\(name) key=\(key) frame=\(target.frame) viewport=\(self.readingViewport())")
+                    return true
+                }
+            }
             self.auditIssues.append(line)
             return true
+        }
+        // A recheck is successful only after the full system audit completed
+        // without a contrast finding for that fully visible element.
+        for key in candidates.subtracting(contrastFailures) {
+            verifiedContrast.insert(key)
+            print("A11Y_RECHECK_PASS screen=\(name) key=\(key)")
+        }
+        } catch {
+            let line = "A11Y_ISSUE screen=\(name) audit-error=\(error.localizedDescription)"
+            print(line); auditIssues.append(line); count += 1
         }
         print("A11Y_AUDIT_SCREEN end \(name) issues=\(count)")
     }
@@ -378,46 +469,88 @@ final class SteadyUITests: XCTestCase {
     /// Separate from the functional flows so a failing audit is distinguishable and CI reports it on its own.
     func testAccessibilityAudit() throws {
         guard #available(iOS 17.0, *) else { throw XCTSkip("performAccessibilityAudit needs iOS 17 or later") }
-        launch()
-        try auditCurrentScreen("today-survivor")
+        // Each native audit changes text sizes internally. Fresh launches prevent
+        // one scene's font/layout probes from contaminating a later scene.
+        try auditScene("today-survivor") { }
+        try auditScene("today-survivor-summary") { scrollFullyIntoView(app.buttons["openClinicianSummary"]) }
+        try auditScene("today-survivor-primary") { scrollFullyIntoView(app.buttons["primaryAddButton"]) }
+        try auditScene("editor-sheet", after: {
+            let cancel = self.app.buttons["Cancel"]
+            XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+            cancel.tap()
+            XCTAssertTrue(self.app.buttons["primaryAddButton"].waitForExistence(timeout: 10), "Editor did not close")
+        }) {
+            app.buttons["primaryAddButton"].tap()
+            XCTAssertTrue(app.textFields["entryTitle"].waitForExistence(timeout: 10), "Editor did not open")
+        }
+        try auditScene("journal") {
+            openTab("Journal")
+            XCTAssertTrue(element(containing: "Noise felt tiring").waitForExistence(timeout: 10), "Journal seed entry missing")
+        }
+        try auditScene("files") {
+            openTab("Files")
+            XCTAssertTrue(app.buttons["previewFile"].waitForExistence(timeout: 10), "Sample MRI row missing")
+        }
+        try auditScene("file-preview", after: {
+            self.app.navigationBars["File preview"].buttons["Done"].tap()
+            XCTAssertTrue(self.app.navigationBars["File preview"].waitForNonExistence(timeout: 10), "Preview sheet did not close")
+        }) {
+            openTab("Files")
+            app.buttons["previewFile"].tap()
+            XCTAssertTrue(app.navigationBars["File preview"].waitForExistence(timeout: 15), "Preview sheet did not appear")
+            XCTAssertTrue(app.images["filePreviewImage"].waitForExistence(timeout: 10), "Preview image did not render")
+        }
+        try auditScene("control") {
+            openTab("Control")
+            XCTAssertTrue(app.staticTexts["The survivor stays in control"].waitForExistence(timeout: 10))
+        }
+        try auditScene("control-reset") {
+            openTab("Control")
+            scrollFullyIntoView(app.buttons["resetDemo"])
+        }
+        try auditScene("today-caregiver") {
+            switchRole("Caregiver")
+            XCTAssertTrue(app.buttons["suggestCheckIn"].waitForExistence(timeout: 10), "Caregiver Today did not appear")
+        }
+        try auditScene("today-caregiver-break") {
+            switchRole("Caregiver")
+            scrollFullyIntoView(app.buttons["suggestBreak"])
+        }
+        try auditScene("today-caregiver-primary") {
+            switchRole("Caregiver")
+            scrollFullyIntoView(app.buttons["primaryAddButton"])
+        }
 
-        // Editor sheet (survivor, symptoms).
-        app.buttons["primaryAddButton"].tap()
-        XCTAssertTrue(app.textFields["entryTitle"].waitForExistence(timeout: 10), "Editor did not open")
-        try auditCurrentScreen("editor-sheet")
-        let cancel = app.buttons["Cancel"]
-        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
-        cancel.tap()
-        XCTAssertTrue(app.buttons["primaryAddButton"].waitForExistence(timeout: 10), "Editor did not close")
-
-        openTab("Journal")
-        XCTAssertTrue(element(containing: "Noise felt tiring").waitForExistence(timeout: 10), "Journal seed entry missing")
-        try auditCurrentScreen("journal")
-
-        openTab("Files")
-        let preview = app.buttons["previewFile"]
-        XCTAssertTrue(preview.waitForExistence(timeout: 10), "Sample MRI row missing")
-        try auditCurrentScreen("files")
-        preview.tap()
-        XCTAssertTrue(app.navigationBars["File preview"].waitForExistence(timeout: 15), "Preview sheet did not appear")
-        XCTAssertTrue(app.images["filePreviewImage"].waitForExistence(timeout: 10), "Preview image did not render")
-        try auditCurrentScreen("file-preview")
-        app.navigationBars["File preview"].buttons["Done"].tap()
-        XCTAssertTrue(app.navigationBars["File preview"].waitForNonExistence(timeout: 10), "Preview sheet did not close")
-
-        openTab("Control")
-        XCTAssertTrue(app.staticTexts["The survivor stays in control"].waitForExistence(timeout: 10))
-        try auditCurrentScreen("control")
-
-        openTab("Today")
-        switchRole("Caregiver")
-        XCTAssertTrue(app.buttons["Suggest a check-in"].waitForExistence(timeout: 10), "Caregiver Today did not appear")
-        try auditCurrentScreen("today-caregiver")
-
+        let unresolved = Set(contrastRechecks.keys).subtracting(verifiedContrast)
+        for key in unresolved {
+            auditIssues.append("Contrast finding never passed a fully visible re-audit: \(key)")
+        }
+        print("A11Y_RECHECK_TOTAL verified=\(verifiedContrast.count) unresolved=\(unresolved.count)")
         print("A11Y_AUDIT_TOTAL issues=\(auditIssues.count)")
         if !auditIssues.isEmpty {
             XCTFail("Accessibility audit found \(auditIssues.count) issue(s):\n" + auditIssues.joined(separator: "\n"))
         }
+    }
+
+    @available(iOS 17.0, *)
+    private func auditScene(_ name: String, after: (() -> Void)? = nil, prepare: () -> Void) throws {
+        app.terminate()
+        launch()
+        prepare()
+        try auditCurrentScreen(name)
+        after?()
+    }
+
+    /// Audit controls fully inside the readable viewport as well as the initial screen.
+    /// Content behind a translucent system bar is not a foreground/background color pair.
+    private func scrollFullyIntoView(_ element: XCUIElement) {
+        for _ in 0..<8 {
+            if fullyVisible(element) && element.isHittable { return }
+            // List creates offscreen rows lazily: existence is checked after scrolling.
+            if element.exists && element.frame.minY < readingViewport().minY { app.swipeDown() }
+            else { app.swipeUp() }
+        }
+        XCTFail("Control did not become fully visible: \(element)")
     }
 
     private func waitForDisappearance(_ element: XCUIElement, timeout: TimeInterval = 10) -> Bool {
