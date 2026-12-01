@@ -82,6 +82,10 @@ private final class OfflineRegressionProtocol: URLProtocol {
 }
 
 final class CloudClientTests: XCTestCase {
+    func testBuiltAppPreservesTheExistingDesignWithModernSDKs() {
+        XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "UIDesignRequiresCompatibility") as? Bool, true)
+    }
+
     @MainActor func testCaregiverCheckInSavesNoticeAndSurvivesStoreReopen() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
