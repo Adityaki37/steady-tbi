@@ -34,6 +34,17 @@ struct ActivityLogView: View {
                 ProgressView("Loading activities")
             } else if entries.isEmpty {
                 ContentUnavailableView("No activities logged", systemImage: "clock")
+                Section(secondary: "Example entry") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Folded laundry").font(.headline).foregroundStyle(.primary)
+                        Text("Started at 2:00 PM")
+                        Text("15 min · Fatigue 2 of 5")
+                        Text("Noticed a mild headache afterward.")
+                    }
+                    .foregroundStyle(Palette.secondaryText)
+                    .padding(.vertical, 4)
+                    .accessibilityElement(children: .combine)
+                }
             }
             if !entries.isEmpty {
                 Section(secondary: "Past activities") {
