@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import SteadyCore
 import UniformTypeIdentifiers
 import PDFKit
@@ -7,6 +8,12 @@ import CoreText
 enum Palette {
     static let background = Color(uiColor: .systemGroupedBackground)
     static let surface = Color(uiColor: .secondarySystemGroupedBackground)
+    static let primaryFill = Color("AccentColor")
+    static let primaryText = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.04, green: 0.13, blue: 0.11, alpha: 1)
+            : .white
+    })
     // Accessible secondary text (>= 7:1 on both grouped surfaces, light and dark). Replaces .secondary.
     static let secondaryText = Color("SecondaryText")
     // Keep destructive actions red, with AA contrast for body-size labels.
@@ -19,11 +26,45 @@ enum Palette {
 
 struct SectionHeader: View {
     let title: String
-    var pointSize: CGFloat? = nil
-    init(_ title: String, pointSize: CGFloat? = nil) { self.title = title; self.pointSize = pointSize }
+    init(_ title: String) { self.title = title }
     var body: some View {
-        Text(title).font(pointSize.map { Font.system(size: $0, weight: .semibold) } ?? .subheadline.weight(.semibold)).foregroundStyle(Palette.secondaryText)
+        Text(title)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Palette.secondaryText)
             .fixedSize(horizontal: false, vertical: true)
+            .textCase(nil)
+    }
+}
+
+/// Expose the system's preferred font directly to the accessibility engine.
+private struct ScalableLabel: UIViewRepresentable {
+    let text: String
+    let identifier: String
+    var style: UIFont.TextStyle = .body
+    var isHeading = false
+
+    func makeUIView(context: Context) -> UILabel {
+        let label = UILabel()
+        label.numberOfLines = 0
+        label.adjustsFontForContentSizeCategory = true
+        label.isAccessibilityElement = true
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return label
+    }
+
+    func updateUIView(_ label: UILabel, context: Context) {
+        label.text = text
+        label.textColor = UIColor(Palette.secondaryText)
+        label.backgroundColor = UIColor(Palette.surface)
+        label.font = .preferredFont(forTextStyle: style, compatibleWith: label.traitCollection)
+        label.accessibilityIdentifier = identifier
+        label.accessibilityTraits = isHeading ? [.staticText, .header] : .staticText
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView label: UILabel, context: Context) -> CGSize? {
+        guard let width = proposal.width else { return nil }
+        let height = label.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        return CGSize(width: width, height: height)
     }
 }
 
@@ -131,16 +172,19 @@ struct ContentView: View {
 // Filled primary button with readable text in both appearances. The dark-mode
 // accent is a light mint, so white text there would fall far below WCAG AA.
 struct PrimaryButtonStyle: ButtonStyle {
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.body.weight(.semibold))
-            .foregroundStyle(scheme == .dark ? Color(red: 0.04, green: 0.13, blue: 0.11) : .white)
-            .padding(.horizontal, 20).padding(.vertical, 14)
+            .foregroundStyle(enabled ? Palette.primaryText : Palette.secondaryText)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
             .frame(minHeight: 44)
-            .background(Color.accentColor.opacity(enabled ? (configuration.isPressed ? 0.8 : 1) : 0.4),
-                        in: RoundedRectangle(cornerRadius: 12))
+            .background {
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(enabled ? Palette.primaryFill : Palette.surface)
+                    .brightness(configuration.isPressed ? -0.05 : 0)
+            }
     }
 }
 
@@ -168,7 +212,10 @@ struct HomeView: View {
                     .accessibilityAddTraits(.isHeader)
                 Text("Notice how you feel and leave a useful note for your circle.").foregroundStyle(Palette.secondaryText)
                 Card {
-                    Label("\(store.role.title) view", systemImage: store.role.contribution.symbol).font(.headline)
+                    Label("\(store.role.title) view", systemImage: store.role.contribution.symbol)
+                        .font(.headline)
+                        .foregroundStyle(Color(uiColor: .label))
+                        .background(Palette.surface)
                     Text(roleDescription)
                     if store.can(store.role.contribution, .add) {
                         Button(contributionTitle) { editor = true }
@@ -225,6 +272,7 @@ struct HomeView: View {
                 Card {
                     Label("You decide what is shared", systemImage: "hand.raised").font(.headline)
                     Text("The survivor controls history access and contributions separately. A caregiver can add observations without seeing symptom history.")
+                        .accessibilityIdentifier("demoSharingExplanation")
                 }
             }.padding(20)
         }.modifier(ReadingScrollSurface()).background(Palette.background).navigationTitle("Today").navigationBarTitleDisplayMode(.inline)
@@ -568,8 +616,6 @@ struct RecordDetailView: View {
 struct EditorView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
-    // Scale from the editor's environment, outside Form's row typography.
-    @ScaledMetric(relativeTo: .body) private var explanatoryTextSize: CGFloat = 17
     let kind: RecordKind
     let existing: DemoRecord?
     @State private var title: String
@@ -585,7 +631,10 @@ struct EditorView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section(secondary: kind.title) {
+                Section {
+                    Text(kind.title)
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
                     TextField("Short title", text: $title, prompt: Text("Short title").foregroundStyle(Palette.secondaryText)).accessibilityLabel("Entry title").accessibilityIdentifier("entryTitle")
                     TextField("What did you notice?", text: $bodyText, prompt: Text("What did you notice?").foregroundStyle(Palette.secondaryText), axis: .vertical).lineLimit(4...10).accessibilityIdentifier("entryBody")
                     Text("\(title.count)/100 title · \(bodyText.count)/3,000 note").font(.caption).foregroundStyle(Palette.secondaryText)
@@ -593,15 +642,19 @@ struct EditorView: View {
                 if kind == .symptoms {
                     Section(secondary: "Self-reported intensity") {
                         Stepper(value: $severity, in: 1...5) {
-                            Text("\(severity) of 5").font(.body).fixedSize(horizontal: false, vertical: true)
+                            ScalableLabel(text: "\(severity) of 5", identifier: "intensityValue")
                         }.accessibilityIdentifier("intensityStepper")
-                        Text("1 = mild · 5 = intense. This is a personal description, not a medical score.")
-                            .font(.system(size: explanatoryTextSize)).foregroundStyle(Palette.secondaryText).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("intensityExplanation")
+                        ScalableLabel(
+                            text: "1 = mild · 5 = intense. This is a personal description, not a medical score.",
+                            identifier: "intensityExplanation"
+                        )
                     }
                 }
                 Section { Text("Demo entries stay on this device.").font(.footnote).foregroundStyle(Palette.secondaryText) }
                 if let errorMessage { Section { Text(errorMessage).foregroundStyle(.red).accessibilityAddTraits(.isStaticText) } }
-            }.navigationTitle(existing == nil ? "Add entry" : "Edit entry").navigationBarTitleDisplayMode(.inline)
+            }
+            .navigationTitle(existing == nil ? "Add entry" : "Edit entry")
+            .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) {
@@ -733,42 +786,106 @@ private struct PDFPreview: UIViewRepresentable {
 struct SharingView: View {
     @EnvironmentObject private var store: AppStore
     @State private var reset = false
-    @ScaledMetric(relativeTo: .subheadline) private var roleHeaderSize: CGFloat = 15
+    @State private var expandedKinds: [DemoRole: Set<RecordKind>] = [:]
     var body: some View {
-        List {
-            Section {
-                Text("The survivor stays in control").font(.headline)
-                Text("Read and add are independent. Editing or deleting also requires read access. A granted edit/delete permission covers all entries of that type, not just the role’s own entries.")
-            }
-            if store.role == .survivor {
-                ForEach(DemoRole.allCases.filter { $0 != .survivor }) { target in
-                    Section {
-                        ForEach(RecordKind.allCases) { kind in
-                            DisclosureGroup {
-                                ForEach(DemoAction.allCases) { action in
-                                    Toggle(action.rawValue.capitalized, isOn: binding(target, kind, action))
-                                        .accessibilityLabel("\(target.title) \(action.rawValue) \(kind.title)")
-                                        .accessibilityIdentifier("grant-\(target.rawValue)-\(action.rawValue)-\(kind.rawValue)")
+        ScrollView {
+            VStack(spacing: 18) {
+                Card {
+                    Text("The survivor stays in control")
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("Read and add are independent. Editing or deleting also requires read access. A granted edit/delete permission covers all entries of that type, not just the role’s own entries.")
+                }
+                if store.role == .survivor {
+                    ForEach(DemoRole.allCases.filter { $0 != .survivor }) { target in
+                        Card {
+                            ScalableLabel(
+                                text: target.title,
+                                identifier: "sharingRoleHeader-\(target.rawValue)",
+                                style: .headline,
+                                isHeading: true
+                            )
+                            ForEach(RecordKind.allCases) { kind in
+                                let isExpanded = expandedKinds[target]?.contains(kind) == true
+                                Button {
+                                    if expandedKinds[target, default: []].remove(kind) == nil {
+                                        expandedKinds[target, default: []].insert(kind)
+                                    }
+                                } label: {
+                                    HStack {
+                                        Text(kind.title)
+                                            .accessibilityIdentifier("disclosure-label-\(target.rawValue)-\(kind.rawValue)")
+                                        Spacer()
+                                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                                            .accessibilityHidden(true)
+                                    }
+                                    .frame(minHeight: 44)
+                                    .contentShape(Rectangle())
                                 }
-                            } label: { Text(kind.title).accessibilityIdentifier("disclosure-\(target.rawValue)-\(kind.rawValue)") }
+                                .buttonStyle(.plain)
+                                .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+                                .accessibilityIdentifier("disclosure-\(target.rawValue)-\(kind.rawValue)")
+
+                                if isExpanded {
+                                    ForEach(DemoAction.allCases) { action in
+                                        Toggle(action.rawValue.capitalized, isOn: binding(target, kind, action))
+                                            .frame(minHeight: 44)
+                                            .accessibilityLabel("\(target.title) \(action.rawValue) \(kind.title)")
+                                            .accessibilityIdentifier("grant-\(target.rawValue)-\(action.rawValue)-\(kind.rawValue)")
+                                    }
+                                }
+                            }
                         }
-                    } header: { SectionHeader(target.title, pointSize: roleHeaderSize).accessibilityIdentifier("sharingRoleHeader-\(target.rawValue)") }
+                    }
+                    Card {
+                        Text("Start again")
+                            .font(.headline)
+                            .accessibilityAddTraits(.isHeader)
+                        ScalableLabel(
+                            text: "Restores example entries and default permissions, removes imported files, and clears the local check-in and notification.",
+                            identifier: "resetDemoDescription"
+                        )
+                        Button(role: .destructive) { reset = true } label: {
+                            Text("Reset demo")
+                                .font(.title3.weight(.semibold))
+                                .foregroundStyle(Palette.destructive)
+                                .padding(.vertical, 8)
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("resetDemo")
+                    }
+                } else {
+                    Card {
+                        Label("Only the survivor can change access", systemImage: "lock.shield")
+                            .font(.headline)
+                        Text("Switch to Survivor to explore permission settings in this single-device demo.")
+                    }
                 }
-                Section(secondary: "Start again") {
-                    Button("Reset demo", role: .destructive) { reset = true }.foregroundStyle(Palette.destructive).accessibilityIdentifier("resetDemo")
-                    Text("Restores example entries and default permissions, removes imported files, and clears the local check-in and notification.").font(.footnote).foregroundStyle(Palette.secondaryText)
+                Card {
+                    Text("About this demo")
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("No accounts, backend, sensor prediction, real patient data, or cross-device messaging. This switcher demonstrates permissions; it does not authenticate anyone who holds the phone.")
+                    Text("Data is saved locally with iOS file protection and excluded from app backup. This is a prototype, not a production medical record or privacy system.")
+                        .font(.footnote)
+                        .foregroundStyle(Palette.secondaryText)
+                        .accessibilityIdentifier("demoDataPrivacy")
                 }
-            } else {
-                Section { Label("Only the survivor can change access", systemImage: "lock.shield"); Text("Switch to Survivor to explore permission settings in this single-device demo.") }
             }
-            Section(secondary: "About this demo") {
-                Text("No accounts, backend, sensor prediction, real patient data, or cross-device messaging. This switcher demonstrates permissions; it does not authenticate anyone who holds the phone.")
-                Text("Data is saved locally with iOS file protection and excluded from app backup. This is a prototype, not a production medical record or privacy system.").font(.footnote).foregroundStyle(Palette.secondaryText)
+            .padding(20)
+        }
+        .modifier(ReadingScrollSurface())
+        .background(Palette.background)
+        .navigationTitle("Your control")
+        .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("Reset all demo data on this device?", isPresented: $reset, titleVisibility: .visible) {
+            Button("Reset demo", role: .destructive) {
+                do { try store.reset() } catch { store.report(error) }
             }
-        }.modifier(ReadingScrollSurface()).navigationTitle("Your control")
-            .confirmationDialog("Reset all demo data on this device?", isPresented: $reset, titleVisibility: .visible) {
-                Button("Reset demo", role: .destructive) { do { try store.reset() } catch { store.report(error) } }
-            }
+            .accessibilityIdentifier("confirmResetDemo")
+        }
     }
     private func binding(_ target: DemoRole, _ kind: RecordKind, _ action: DemoAction) -> Binding<Bool> {
         Binding(get: { (try? store.grants()[target]?[kind]?[action]) ?? false }, set: { value in

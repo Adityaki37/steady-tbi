@@ -116,6 +116,10 @@ final class CloudClientTests: XCTestCase {
         }
         for style in [UIUserInterfaceStyle.light, .dark] {
             let traits = UITraitCollection(userInterfaceStyle: style)
+            let buttonText = try luminance(UIColor(Palette.primaryText), traits)
+            let buttonFill = try luminance(UIColor(Palette.primaryFill), traits)
+            XCTAssertGreaterThanOrEqual((max(buttonText, buttonFill) + 0.05) / (min(buttonText, buttonFill) + 0.05), 4.5,
+                                        "Primary button text contrast in \(style)")
             for background in [UIColor.systemGroupedBackground, .secondarySystemGroupedBackground] {
                 for foreground in [UIColor(Palette.destructive), UIColor(Palette.secondaryText)] {
                     let a = try luminance(foreground, traits), b = try luminance(background, traits)
