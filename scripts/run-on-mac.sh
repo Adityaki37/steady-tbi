@@ -18,7 +18,11 @@ if ! xcodebuild -version >/dev/null 2>&1; then
 fi
 echo "macOS: $(sw_vers -productVersion)"
 xcodebuild -version
-LINE=$(xcrun simctl list devices available | grep -m1 -E '^ +iPhone .*\([0-9A-F-]{36}\)' || true)
+if [ -n "${STEADY_SIMULATOR_UDID:-}" ]; then
+  LINE=$(xcrun simctl list devices available | grep -m1 -F "($STEADY_SIMULATOR_UDID)" || true)
+else
+  LINE=$(xcrun simctl list devices available | grep -m1 -E '^ +iPhone .*\([0-9A-F-]{36}\)' || true)
+fi
 if [ -z "$LINE" ]; then
   echo 'No available iPhone simulator found. Add one in Xcode > Settings > Components or Window > Devices and Simulators.' >&2
   exit 1

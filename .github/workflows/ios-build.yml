@@ -12,7 +12,9 @@ permissions:
 jobs:
   build:
     runs-on: macos-15
-    timeout-minutes: 40
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
       - name: Toolchain versions
@@ -20,6 +22,24 @@ jobs:
           xcodebuild -version
           swift --version
           xcrun simctl list devices available | head -30
+      - name: Select the SDK-matched iPhone simulator
+        run: |
+          SDK_VERSION=$(xcrun --sdk iphonesimulator --show-sdk-version)
+          export SDK_VERSION
+          xcrun simctl list devices available --json > "$RUNNER_TEMP/steady-simulators.json"
+          UDID=$(python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          devices = json.loads((Path(os.environ['RUNNER_TEMP']) / 'steady-simulators.json').read_text())['devices']
+          runtime = 'com.apple.CoreSimulator.SimRuntime.iOS-' + os.environ['SDK_VERSION'].replace('.', '-')
+          candidates = [d for d in devices.get(runtime, []) if d.get('isAvailable') and d['name'].startswith('iPhone')]
+          if not candidates:
+              raise SystemExit('No available iPhone simulator matches the selected Xcode SDK: ' + runtime)
+          print(candidates[0]['udid'])
+          PY
+          )
+          echo "STEADY_SIMULATOR_UDID=$UDID" >> "$GITHUB_ENV"
+          echo "Selected iOS $SDK_VERSION simulator $UDID"
       - name: Swift package tests (SteadyCore)
         run: swift test
       - name: Project structure checks
@@ -31,13 +51,13 @@ jobs:
             -destination 'generic/platform=iOS Simulator' -derivedDataPath DerivedData \
             CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build.log | tail -150
       - name: App-hosted tests on a simulator
+        id: apphosted
         run: |
           set -o pipefail
-          DEVICE=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone [0-9A-Za-z ]+ \(' | sed 's/ ($//')
-          echo "Using simulator: $DEVICE"
+          echo "Using simulator: $STEADY_SIMULATOR_UDID"
           rc=0
           xcodebuild -project Steady.xcodeproj -scheme Steady \
-            -destination "platform=iOS Simulator,name=$DEVICE" -derivedDataPath DerivedDataTest \
+            -destination "platform=iOS Simulator,id=$STEADY_SIMULATOR_UDID" -derivedDataPath DerivedDataTest \
             -skip-testing:SteadyUITests \
             CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= test > test.log 2>&1 || rc=$?
           echo "=== APP_TESTS_SUMMARY (full log, filtered) ==="
@@ -45,7 +65,17 @@ jobs:
           echo "=== APP_TESTS_TAIL ==="
           tail -40 test.log
           echo "APP_TESTS_EXIT=$rc"
+          BUILT_APP_PLIST=DerivedDataTest/Build/Products/Debug-iphonesimulator/Steady.app/Info.plist
+          echo "=== GENERATED_APPEARANCE_AND_EXPORT_SETTINGS ===" | tee -a test.log
+          plutil -p "$BUILT_APP_PLIST" | grep -E 'CFBundleIdentifier|UIDesignRequiresCompatibility|ITSAppUsesNonExemptEncryption' | tee -a test.log || true
           exit $rc
+      - name: Publish app-hosted failure log immediately
+        if: always() && steps.apphosted.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-app-hosted-failure-log-${{ github.run_attempt }}
+          path: test.log
+          retention-days: 7
       - name: UI tests (XCUITest) on a simulator
         id: uitest
         if: success() || failure()
@@ -53,11 +83,10 @@ jobs:
         run: |
           set -o pipefail
           rm -rf UITests.xcresult
-          DEVICE=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone [0-9A-Za-z ]+ \(' | sed 's/ ($//')
-          echo "Using simulator: $DEVICE"
+          echo "Using simulator: $STEADY_SIMULATOR_UDID"
           rc=0
           xcodebuild -project Steady.xcodeproj -scheme Steady \
-            -destination "platform=iOS Simulator,name=$DEVICE" -derivedDataPath DerivedDataUITest \
+            -destination "platform=iOS Simulator,id=$STEADY_SIMULATOR_UDID" -derivedDataPath DerivedDataUITest \
             -resultBundlePath UITests.xcresult -only-testing:SteadyUITests \
             -skip-testing:SteadyUITests/SteadyUITests/testAccessibilityAudit \
             CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= test > uitest.log 2>&1 || rc=$?
@@ -67,6 +96,13 @@ jobs:
           tail -40 uitest.log
           echo "UI_TESTS_EXIT=$rc"
           exit $rc
+      - name: Publish UI failure log immediately
+        if: always() && steps.uitest.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-ui-failure-log-${{ github.run_attempt }}
+          path: uitest.log
+          retention-days: 7
       - name: Accessibility audit (XCUITest performAccessibilityAudit)
         id: a11y
         if: success() || failure()
@@ -74,22 +110,28 @@ jobs:
         run: |
           set -o pipefail
           rm -rf A11yAudit.xcresult
-          DEVICE=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone [0-9A-Za-z ]+ \(' | sed 's/ ($//')
-          echo "Using simulator: $DEVICE"
+          echo "Using simulator: $STEADY_SIMULATOR_UDID"
           rc=0
           xcodebuild -project Steady.xcodeproj -scheme Steady \
-            -destination "platform=iOS Simulator,name=$DEVICE" -derivedDataPath DerivedDataUITest \
+            -destination "platform=iOS Simulator,id=$STEADY_SIMULATOR_UDID" -derivedDataPath DerivedDataUITest \
             -resultBundlePath A11yAudit.xcresult \
             -only-testing:SteadyUITests/SteadyUITests/testAccessibilityAudit \
             CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= test > a11y.log 2>&1 || rc=$?
           echo "=== A11Y_AUDIT_REPORT (full log, filtered) ==="
-          grep -E "A11Y_AUDIT_SCREEN|A11Y_ISSUE|A11Y_AUDIT_TOTAL" a11y.log || echo "A11Y: no audit markers found"
+          grep -E "A11Y_AUDIT_SCREEN|A11Y_ISSUE|A11Y_AUDIT_TOTAL|A11Y_RECHECK" a11y.log || echo "A11Y: no audit markers found"
           echo "=== A11Y_TESTS_SUMMARY ==="
           grep -E "error: |XCTAssert|failed \(|Test Case .*(passed|failed|skipped)|Executed [0-9]+ test|TEST (SUCCEEDED|FAILED)" a11y.log || true
           echo "=== A11Y_TAIL ==="
           tail -30 a11y.log
           echo "A11Y_TEST_EXIT=$rc"
           exit $rc
+      - name: Publish accessibility failure log immediately
+        if: always() && steps.a11y.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-accessibility-failure-log-${{ github.run_attempt }}
+          path: a11y.log
+          retention-days: 7
       - name: Run on simulator helper (scripts/run-on-mac.sh)
         id: runonmac
         if: success() || failure()
@@ -164,6 +206,7 @@ jobs:
             uishots/
             test.log
             UITests.xcresult
+            A11yAudit.xcresult
             uitest.log
             a11y.log
             run-on-mac.log
@@ -171,8 +214,7 @@ jobs:
         if: success() || failure()
         continue-on-error: true
         run: |
-          DEVICE=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone [0-9A-Za-z ]+ \(' | sed 's/ ($//')
-          UDID=$(xcrun simctl list devices available | grep -m1 "$DEVICE (" | grep -oE '[0-9A-F-]{36}')
+          UDID="$STEADY_SIMULATOR_UDID"
           xcrun simctl boot "$UDID" || true
           xcrun simctl bootstatus "$UDID" -b
           APP=DerivedDataTest/Build/Products/Debug-iphonesimulator/Steady.app

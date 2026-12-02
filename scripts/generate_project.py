@@ -100,6 +100,7 @@ INFOPLIST_KEY_UIBackgroundModes = "remote-notification";
 GENERATE_INFOPLIST_FILE = YES; INFOPLIST_KEY_CFBundleDisplayName = Steady;
 INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES; INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+INFOPLIST_FILE = Config/Info.plist;
 INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 PRODUCT_BUNDLE_IDENTIFIER = com.aditya.steadydemo; PRODUCT_NAME = "$(TARGET_NAME)";

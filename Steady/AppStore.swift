@@ -16,15 +16,15 @@ struct FilePreview: Identifiable { let id = UUID(); let url: URL }
     private let persistence: DiskPersistence
     private var filesDirectory: URL { directory.appendingPathComponent("Attachments", isDirectory: true) }
 
-    init() {
+    init(directoryOverride: URL? = nil) {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         // UI tests reset a separate directory for a fresh fictional state on every launch.
         #if DEBUG
         let isUITest = ProcessInfo.processInfo.arguments.contains("-STEADY_UITEST")
-        directory = support.appendingPathComponent(isUITest ? "SteadyUITestDemo" : "SteadyDemo", isDirectory: true)
-        if isUITest { try? FileManager.default.removeItem(at: directory) }
+        directory = directoryOverride ?? support.appendingPathComponent(isUITest ? "SteadyUITestDemo" : "SteadyDemo", isDirectory: true)
+        if isUITest && directoryOverride == nil { try? FileManager.default.removeItem(at: directory) }
         #else
-        directory = support.appendingPathComponent("SteadyDemo", isDirectory: true)
+        directory = directoryOverride ?? support.appendingPathComponent("SteadyDemo", isDirectory: true)
         #endif
         persistence = DiskPersistence(url: directory.appendingPathComponent("demo-v1.json"))
         do {

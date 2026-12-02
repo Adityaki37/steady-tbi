@@ -60,7 +60,6 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     var body: some Scene {
         WindowGroup {
             ContentView().environmentObject(store).tint(Color.accentColor)
-                .alert(item: $store.notice) { notice in Alert(title: Text(notice.title), message: Text(notice.message), dismissButton: .default(Text("OK"))) }
                 .onChange(of: scenePhase, initial: true) { _, phase in
                     if phase == .active { Task { await FeelingReminders.shared.refresh() } }
                 }
