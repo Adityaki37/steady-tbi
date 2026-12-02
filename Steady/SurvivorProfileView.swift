@@ -172,6 +172,9 @@ struct SurvivorProfileView: View {
             }
             Section("Your injury") {
                 injuryDateRow
+                if showingInjuryDate {
+                    injuryDateCalendar
+                }
                 TextField("Injury type or diagnosis (optional)", text: $draft.injury_description, axis: .vertical)
                     .lineLimit(1...3)
                 if draft.injury_description.unicodeScalars.count > 300 { Text("Use up to 300 characters.").foregroundStyle(.red) }
@@ -190,8 +193,10 @@ struct SurvivorProfileView: View {
         let dateLabel = selectedDate?.formatted(displayFormat) ?? "Select date"
 
         return Button {
-            pendingInjuryDate = selectedDate ?? .now
-            showingInjuryDate = true
+            if !showingInjuryDate {
+                pendingInjuryDate = selectedDate ?? .now
+            }
+            showingInjuryDate.toggle()
         } label: {
             HStack {
                 Text("Injury date")
@@ -206,30 +211,32 @@ struct SurvivorProfileView: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Injury date")
         .accessibilityValue(dateLabel)
-        .popover(isPresented: $showingInjuryDate) {
-            VStack {
-                DatePicker("Injury date", selection: $pendingInjuryDate, in: ...Date.now, displayedComponents: .date)
-                    .datePickerStyle(.graphical)
-                    .labelsHidden()
-                HStack {
-                    if selectedDate != nil {
-                        Button("Clear date") {
-                            draft.injury_date = nil
-                            showingInjuryDate = false
-                        }
-                    }
-                    Spacer()
-                    Button("Use date") {
-                        draft.injury_date = format.string(from: pendingInjuryDate)
+    }
+
+    private var injuryDateCalendar: some View {
+        VStack {
+            DatePicker("Injury date", selection: $pendingInjuryDate, in: ...Date.now, displayedComponents: .date)
+                .datePickerStyle(.graphical)
+                .labelsHidden()
+            HStack {
+                if draft.injury_date != nil {
+                    Button("Clear date") {
+                        draft.injury_date = nil
                         showingInjuryDate = false
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.borderless)
                 }
+                Spacer()
+                Button("Use date") {
+                    let format = SurvivorProfile.dateFormat
+                    format.timeZone = timeZone
+                    draft.injury_date = format.string(from: pendingInjuryDate)
+                    showingInjuryDate = false
+                }
+                .buttonStyle(.borderedProminent)
             }
-            .padding()
-            .frame(idealWidth: 320)
-            .presentationCompactAdaptation(.popover)
         }
+        .padding(.vertical, 8)
     }
 
     private var symptoms: some View {
