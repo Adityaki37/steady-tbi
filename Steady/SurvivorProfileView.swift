@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum SymptomCategory: String, Codable, CaseIterable, Identifiable {
     case physical, movement, balance, tremor, cognitive, sensory, other
@@ -172,9 +173,6 @@ struct SurvivorProfileView: View {
             }
             Section("Your injury") {
                 injuryDateRow
-                if showingInjuryDate {
-                    injuryDateCalendar
-                }
                 TextField("Injury type or diagnosis (optional)", text: $draft.injury_description, axis: .vertical)
                     .lineLimit(1...3)
                 if draft.injury_description.unicodeScalars.count > 300 { Text("Use up to 300 characters.").foregroundStyle(.red) }
@@ -193,10 +191,8 @@ struct SurvivorProfileView: View {
         let dateLabel = selectedDate?.formatted(displayFormat) ?? "Select date"
 
         return Button {
-            if !showingInjuryDate {
-                pendingInjuryDate = selectedDate ?? .now
-            }
-            showingInjuryDate.toggle()
+            pendingInjuryDate = selectedDate ?? .now
+            showingInjuryDate = true
         } label: {
             HStack {
                 Text("Injury date")
@@ -211,6 +207,15 @@ struct SurvivorProfileView: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Injury date")
         .accessibilityValue(dateLabel)
+        .background {
+            InjuryDatePopover(isPresented: $showingInjuryDate) {
+                ViewThatFits(in: .vertical) {
+                    injuryDateCalendar.fixedSize(horizontal: false, vertical: true)
+                    ScrollView { injuryDateCalendar }
+                }
+                .environment(\.timeZone, timeZone)
+            }
+        }
     }
 
     private var injuryDateCalendar: some View {
@@ -236,7 +241,7 @@ struct SurvivorProfileView: View {
                 .buttonStyle(.borderedProminent)
             }
         }
-        .padding(.vertical, 8)
+        .padding()
     }
 
     private var symptoms: some View {
@@ -362,6 +367,73 @@ struct SurvivorProfileView: View {
             } catch {
                 self.error = error.localizedDescription
             }
+        }
+    }
+}
+
+private struct InjuryDatePopover<Content: View>: UIViewControllerRepresentable {
+    @Binding var isPresented: Bool
+    @ViewBuilder var content: () -> Content
+
+    func makeUIViewController(context: Context) -> UIViewController {
+        UIViewController()
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func updateUIViewController(_ anchor: UIViewController, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.isPresented = $isPresented
+        let rootView = content()
+
+        // Present after SwiftUI lays out the anchor and finishes updating the form.
+        DispatchQueue.main.async {
+            guard let window = anchor.viewIfLoaded?.window else { return }
+            guard coordinator.isPresented?.wrappedValue == true else {
+                coordinator.popover?.dismiss(animated: true)
+                coordinator.popover = nil
+                return
+            }
+            if let popover = coordinator.popover {
+                popover.rootView = rootView
+                return
+            }
+
+            let popover = UIHostingController(rootView: rootView)
+            popover.modalPresentationStyle = .popover
+            let anchorFrame = anchor.view.convert(anchor.view.bounds, to: window)
+            let safeFrame = window.bounds.inset(by: window.safeAreaInsets)
+            let availableHeight = max(1, safeFrame.maxY - anchorFrame.maxY - 24)
+            let width = min(320, safeFrame.width - 24)
+            let fittingSize = popover.sizeThatFits(in: CGSize(width: width, height: 1000))
+            popover.preferredContentSize = CGSize(width: width, height: min(fittingSize.height, availableHeight))
+
+            guard let presentation = popover.popoverPresentationController else { return }
+            presentation.sourceView = anchor.view
+            presentation.sourceRect = anchor.view.bounds
+            presentation.permittedArrowDirections = .up
+            presentation.delegate = coordinator
+            coordinator.popover = popover
+            anchor.present(popover, animated: true)
+        }
+    }
+
+    final class Coordinator: NSObject, UIPopoverPresentationControllerDelegate {
+        var isPresented: Binding<Bool>?
+        weak var popover: UIHostingController<Content>?
+
+        func adaptivePresentationStyle(
+            for controller: UIPresentationController,
+            traitCollection: UITraitCollection
+        ) -> UIModalPresentationStyle {
+            .none
+        }
+
+        func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+            popover = nil
+            isPresented?.wrappedValue = false
         }
     }
 }
