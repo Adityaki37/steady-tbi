@@ -114,14 +114,18 @@ struct FilePreview: Identifiable { let id = UUID(); let url: URL }
     func saveFeeling(_ rating: Double) throws { try repo().saveFeeling(role, rating: rating); revision += 1 }
     func checkIn() -> String? { try? repo().checkIn(role) }
     func dismissCheckIn() throws { try repo().dismissCheckIn(role); revision += 1 }
-    func requestCheckIn(withNotification: Bool, symptomBreak: Bool = false) async {
+    /// Saves the prompt; returns false only when it was not saved. The send button animates success,
+    /// so there is no success alert. Notification problems still show a notice.
+    @discardableResult
+    func requestCheckIn(withNotification: Bool, symptomBreak: Bool = false) async -> Bool {
+        do { try repo().requestCheckIn(role, symptomBreak: symptomBreak); revision += 1 }
+        catch { report(error); return false }
+        guard withNotification else { return true }
         do {
-            try repo().requestCheckIn(role, symptomBreak: symptomBreak); revision += 1
-            if withNotification {
                 let center = UNUserNotificationCenter.current()
                 let allowed = try await center.requestAuthorization(options: [.alert, .sound])
                 guard allowed else {
-                    show(symptomBreak ? "Prompt saved" : "Check-in saved", "Notifications are off. Switch to Survivor to see the message here. You can allow notifications in iPhone Settings."); return
+                    show(symptomBreak ? "Prompt saved" : "Check-in saved", "Notifications are off. Switch to Survivor to see the message here. You can allow notifications in iPhone Settings."); return true
                 }
                 let content = UNMutableNotificationContent()
                 content.title = symptomBreak ? "Steady demo: consider a break" : "Steady demo check-in"
@@ -132,9 +136,8 @@ struct FilePreview: Identifiable { let id = UUID(); let url: URL }
                 let request = UNNotificationRequest(identifier: "steady-demo-check-in", content: content,
                     trigger: UNTimeIntervalNotificationTrigger(timeInterval: 5, repeats: false))
                 try await center.add(request)
-            }
-            show(symptomBreak ? "Prompt saved" : "Check-in saved", withNotification ? "A local notification is scheduled in five seconds on this iPhone. Switch to Survivor to see the message. This is not cross-device push." : "Switch to Survivor to see the message. This is a single-device demo.")
-        } catch { show("Check-in status", "The request may have been saved, but the alert could not complete: \(error.localizedDescription)") }
+        } catch { show("Prompt saved", "The notification could not be scheduled: \(error.localizedDescription)") }
+        return true
     }
     func reset() throws {
         guard role == .survivor else { throw DemoError.denied }

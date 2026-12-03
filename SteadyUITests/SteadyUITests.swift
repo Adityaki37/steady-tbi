@@ -271,27 +271,28 @@ final class SteadyUITests: XCTestCase {
         XCTAssertTrue(element(containing: "History is private").waitForExistence(timeout: 10), "Private state not shown")
         XCTAssertFalse(element(containing: "Noise felt tiring").exists, "Symptom history leaked to caregiver")
         shot("08-caregiver-history-private")
-        // Suggest a check-in and a break; the survivor sees the card and can dismiss it.
+        // Suggest a check-in and a break; each button animates to a "sent" state, with no alert.
         openTab("Today")
         let suggest = app.buttons["suggestCheckIn"]
         scrollUntilHittable(suggest)
         suggest.tap()
-        // The app confirms with a modal alert that covers the Today screen until dismissed.
-        dismissAlert(expectingTitle: "Check-in saved", screenshot: "09a-caregiver-checkin-saved")
-        // Verify the general prompt before the break prompt replaces it.
-        switchRole("Survivor")
-        XCTAssertTrue(element(containing: "Your demo caregiver suggested a check-in.").waitForExistence(timeout: 10), "General check-in was not saved")
-        switchRole("Caregiver")
+        XCTAssertTrue(app.buttons["Check-in sent"].waitForExistence(timeout: 5), "Check-in button did not show it was sent")
+        shot("09a-caregiver-checkin-sent")
+        XCTAssertFalse(app.alerts.firstMatch.exists, "No alert should cover the screen")
         let breakButton = app.buttons["suggestBreak"]
         scrollUntilHittable(breakButton)
         breakButton.tap()
-        dismissAlert(expectingTitle: "Prompt saved", screenshot: "09-caregiver-suggested")
+        XCTAssertTrue(app.buttons["Break suggested"].waitForExistence(timeout: 5), "Break button did not show it was sent")
+        shot("09-caregiver-suggested")
+        // The sent state resets so the caregiver can send again.
+        XCTAssertTrue(app.buttons["Suggest taking a break"].waitForExistence(timeout: 6), "Break button did not reset")
         switchRole("Survivor")
-        let card = element(containing: "A gentle check-in")
-        XCTAssertTrue(card.waitForExistence(timeout: 10), "Survivor should see the check-in card")
-        XCTAssertTrue(element(containing: "Your demo caregiver noticed a possible symptom").waitForExistence(timeout: 10), "Break prompt was not saved")
+        // The later break prompt replaces the check-in on this single-device demo.
+        let card = app.otherElements["checkInCard"]
+        XCTAssertTrue(card.waitForExistence(timeout: 10), "Survivor should see the prompt card")
+        XCTAssertTrue(element(containing: "Time for a break?").exists, "Break prompt should use the break card")
         shot("10-survivor-checkin-card")
-        let dismiss = app.buttons["Dismiss check-in"]
+        let dismiss = app.buttons["dismissCheckIn"]
         scrollUntilHittable(dismiss)
         dismiss.tap()
         XCTAssertTrue(waitForDisappearance(card), "Check-in card should be dismissed")

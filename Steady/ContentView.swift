@@ -188,6 +188,108 @@ struct PrimaryButtonStyle: ButtonStyle {
     }
 }
 
+/// The two caregiver prompts. Shared by the one-phone demo and signed-in accounts.
+enum CheckInKind: Equatable {
+    case checkIn, takeBreak
+    /// Signed-in rows carry a category; demo mode only has the message text.
+    init(category: String?) { self = category == "symptom_break" ? .takeBreak : .checkIn }
+    init(demoMessage: String) { self = demoMessage.lowercased().contains("possible symptom") ? .takeBreak : .checkIn }
+    var symbol: String { self == .takeBreak ? "cup.and.saucer.fill" : "bell.fill" }
+    var tint: Color { self == .takeBreak ? .teal : .accentColor }
+    var sendTitle: String { self == .takeBreak ? "Suggest taking a break" : "Suggest a check-in" }
+    var sentTitle: String { self == .takeBreak ? "Break suggested" : "Check-in sent" }
+    var arrivalTitle: String { self == .takeBreak ? "Time for a break?" : "A gentle check-in" }
+    var dismissTitle: String { self == .takeBreak ? "Okay, taking a break" : "Thanks, dismiss" }
+    var identifier: String { self == .takeBreak ? "suggestBreak" : "suggestCheckIn" }
+}
+
+/// Caregiver send button: the icon swaps to a check mark and bounces, then resets.
+struct CheckInSendButton: View {
+    let kind: CheckInKind
+    /// Returns true when the prompt was saved.
+    let send: () async -> Bool
+    private enum Phase { case idle, sending, sent }
+    @State private var phase: Phase = .idle
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var body: some View {
+        Button {
+            Task {
+                phase = .sending
+                let saved = await send()
+                withAnimation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.6)) { phase = saved ? .sent : .idle }
+                guard saved else { return }
+                try? await Task.sleep(for: .seconds(2.5))
+                withAnimation(reduceMotion ? nil : .easeInOut) { phase = .idle }
+            }
+        } label: {
+            HStack(spacing: 10) {
+                Group {
+                    if phase == .sending { ProgressView() }
+                    else {
+                        Image(systemName: phase == .sent ? "checkmark.circle.fill" : kind.symbol)
+                            .contentTransition(.symbolEffect(.replace))
+                            .symbolEffect(.bounce, value: phase == .sent)
+                    }
+                }.frame(width: 24)
+                Text(phase == .sent ? kind.sentTitle : phase == .sending ? "Sending…" : kind.sendTitle)
+                    .contentTransition(.opacity)
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(PrimaryButtonStyle())
+        .disabled(phase != .idle)
+        .sensoryFeedback(.success, trigger: phase) { _, new in new == .sent }
+        .accessibilityLabel(phase == .sent ? kind.sentTitle : kind.sendTitle)
+        .accessibilityIdentifier(kind.identifier)
+    }
+}
+
+/// What the survivor sees when a prompt arrives: the card slides in and its icon bounces.
+struct CheckInArrivalCard: View {
+    let kind: CheckInKind
+    let message: String
+    var sentAt: Date? = nil
+    var busy = false
+    let onDismiss: () -> Void
+    @State private var appeared = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                Image(systemName: kind.symbol)
+                    .font(.title2).foregroundStyle(kind.tint)
+                    .symbolEffect(.bounce, options: .repeat(2), value: appeared)
+                    .accessibilityHidden(true)
+                Text(kind.arrivalTitle).font(.headline)
+            }
+            Text(message).fixedSize(horizontal: false, vertical: true)
+            if let sentAt {
+                Text("From your caregiver · \(sentAt.formatted(.relative(presentation: .named)))")
+                    .font(.caption).foregroundStyle(Palette.secondaryText)
+            }
+            Button(kind.dismissTitle, action: onDismiss)
+                .buttonStyle(.bordered).tint(kind.tint).disabled(busy)
+                .accessibilityIdentifier("dismissCheckIn")
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            RoundedRectangle(cornerRadius: 20).fill(Palette.surface)
+                .overlay(RoundedRectangle(cornerRadius: 20).fill(kind.tint.opacity(0.12)))
+        }
+        .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(kind.tint.opacity(0.4), lineWidth: 1.5))
+        .onAppear { appeared = true }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("checkInCard")
+    }
+}
+
+extension AnyTransition {
+    /// Slide down from the top with a fade; just a fade when Reduce Motion is on.
+    static func checkInArrival(reduceMotion: Bool) -> AnyTransition {
+        reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity)
+    }
+}
+
 private struct Card<Content: View>: View {
     let content: Content
     init(@ViewBuilder content: () -> Content) { self.content = content() }
@@ -198,7 +300,7 @@ struct HomeView: View {
     @EnvironmentObject private var store: AppStore
     @State private var editor = false
     @State private var notify = false
-    @State private var sending = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
@@ -245,11 +347,12 @@ struct HomeView: View {
                     }
                 }
                 if store.role == .survivor, let message = store.checkIn() {
-                    Card {
-                        Label("A gentle check-in", systemImage: "bell").font(.headline)
-                        Text(message)
-                        Button("Dismiss check-in") { do { try store.dismissCheckIn() } catch { store.report(error) } }
+                    CheckInArrivalCard(kind: CheckInKind(demoMessage: message), message: message) {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.4, dampingFraction: 0.8)) {
+                            do { try store.dismissCheckIn() } catch { store.report(error) }
+                        }
                     }
+                    .transition(.checkInArrival(reduceMotion: reduceMotion))
                 }
                 if store.role == .caregiver {
                     Card {
@@ -257,16 +360,11 @@ struct HomeView: View {
                         Text("Leave a gentle prompt for the survivor on this device.")
                         Toggle("Also show a local notification", isOn: $notify)
                         Text("Optional, five seconds from now. Same iPhone only; no remote push.").font(.caption).foregroundStyle(Palette.secondaryText)
-                        Button(sending ? "Saving…" : "Suggest a check-in") {
-                            sending = true
-                            Task { await store.requestCheckIn(withNotification: notify); sending = false }
-                        }.buttonStyle(PrimaryButtonStyle()).disabled(sending).accessibilityIdentifier("suggestCheckIn")
+                        CheckInSendButton(kind: .checkIn) { await store.requestCheckIn(withNotification: notify) }
                         Divider()
                         Text("Noticed a possible symptom? Send a supportive prompt to consider taking a break. This is not a diagnosis and does not predict overload.").font(.subheadline)
-                        Button(sending ? "Saving…" : "Suggest taking a break") {
-                            sending = true
-                            Task { await store.requestCheckIn(withNotification: notify, symptomBreak: true); sending = false }
-                        }.buttonStyle(PrimaryButtonStyle()).disabled(sending).accessibilityIdentifier("suggestBreak")
+                        CheckInSendButton(kind: .takeBreak) { await store.requestCheckIn(withNotification: notify, symptomBreak: true) }
+                        Text("Switch to Survivor in Demo settings to see the prompt arrive.").font(.caption).foregroundStyle(Palette.secondaryText)
                     }
                 }
                 Card {

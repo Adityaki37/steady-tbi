@@ -241,6 +241,22 @@ final class CloudClientTests: XCTestCase {
         XCTAssertNil(client.sharedSurvivorProfile)
     }
 
+    func testCheckInRowsDecodeTheirKindAndTime() throws {
+        let breakRow = Data(#"{"id":"\#(UUID())","circle_id":"\#(UUID())","sender_id":"\#(UUID())","body":"Break?","category":"symptom_break","created_at":"2026-12-01T23:16:00.123456+00:00"}"#.utf8)
+        let decoded = try JSONDecoder().decode(CloudCheckIn.self, from: breakRow)
+        XCTAssertEqual(CheckInKind(category: decoded.category), .takeBreak)
+        XCTAssertEqual(decoded.sentAt, Date(timeIntervalSince1970: 1_796_166_960))
+        let oldRow = Data(#"{"id":"\#(UUID())","body":"Hi","created_at":"2026-12-01T23:16:00Z"}"#.utf8)
+        let old = try JSONDecoder().decode(CloudCheckIn.self, from: oldRow)
+        XCTAssertNil(old.category)
+        XCTAssertEqual(CheckInKind(category: old.category), .checkIn, "Rows without a category are plain check-ins")
+        XCTAssertNotNil(old.sentAt)
+        XCTAssertNil(CloudDate.parse("not a date"))
+        XCTAssertEqual(CheckInKind(demoMessage: "Your demo caregiver noticed a possible symptom and suggests taking a break."), .takeBreak)
+        XCTAssertEqual(CheckInKind(demoMessage: "Your demo caregiver suggested a check-in."), .checkIn)
+        XCTAssertNotEqual(CheckInKind.checkIn.identifier, CheckInKind.takeBreak.identifier)
+    }
+
     func testCareTeamCodesAreRecognisedAndOldAndNewRowsDecode() throws {
         XCTAssertTrue(InviteCode.isShortCode("K7QF-29MD"))
         XCTAssertTrue(InviteCode.isShortCode(" k7qf 29md "))

@@ -73,7 +73,27 @@ struct CloudRecord: Codable, Identifiable {
     let title: String; let body: String; let severity: Int?; let file_path: String?; let file_name: String?
     let created_at: String; let updated_at: String
 }
-struct CloudCheckIn: Codable, Identifiable { let id: UUID; let body: String; let created_at: String }
+struct CloudCheckIn: Codable, Identifiable, Equatable {
+    let id: UUID; let body: String; let created_at: String
+    /// "general" or "symptom_break". Optional so older rows and test fixtures still decode.
+    var category: String? = nil
+    var sentAt: Date? { CloudDate.parse(created_at) }
+}
+
+/// PostgREST timestamps look like 2026-12-01T23:16:00.123456+00:00 (up to 6 fraction digits).
+enum CloudDate {
+    static func parse(_ text: String) -> Date? {
+        let trimmed = text.replacingOccurrences(of: #"\.\d+"#, with: "", options: .regularExpression)
+        return ISO8601DateFormatter().date(from: trimmed)
+    }
+}
+struct CircleRosterEntry: Decodable, Identifiable {
+    let role: String
+    let display_name: String?
+    let details: String?
+    let is_you: Bool
+    var id: String { "\(role)|\(display_name ?? "")|\(details ?? "")|\(is_you)" }
+}
 struct CloudMember: Decodable, Identifiable {
     let user_id: UUID
     let role: String
@@ -167,6 +187,7 @@ private enum SessionKeychain {
     @Published private(set) var checkIns: [CloudCheckIn] = []
     @Published private(set) var members: [CloudMember] = []
     @Published private(set) var invitations: [CloudInvitation] = []
+    @Published private(set) var roster: [CircleRosterEntry] = []
     @Published private(set) var grants: [RoleGrant] = []
     @Published var circleID: UUID?
     @Published var message: String?
@@ -187,7 +208,7 @@ private enum SessionKeychain {
         }
     }
     private func clearCircleData() {
-        role = nil; permissions = []; records = []; checkIns = []; members = []; invitations = []; grants = []
+        role = nil; permissions = []; records = []; checkIns = []; members = []; invitations = []; grants = []; roster = []
         sharedSurvivorProfile = nil
     }
     func clearVisibleData() {
@@ -445,7 +466,13 @@ private enum SessionKeychain {
                     newSharedProfile = try JSONDecoder().decode([SharedSurvivorProfile].self, from: data).first
                 }
             }
+            // Older servers without the roster function just show no list.
+            let newRoster: [CircleRosterEntry]
+            do { newRoster = try JSONDecoder().decode([CircleRosterEntry].self, from: try await rpc("circle_roster", ["c": id.uuidString])) }
+            catch is CancellationError { throw CancellationError() }
+            catch { newRoster = [] }
             guard expected == generation, circleID == id else { return }
+            roster = newRoster
             role = assigned; permissions = newPermissions; records = newRecords; checkIns = newCheckIns
             sharedSurvivorProfile = newSharedProfile
             if assigned != "survivor" { grants = []; members = []; invitations = [] }
@@ -544,8 +571,8 @@ private enum SessionKeychain {
     }
     func checkIn() async throws {
         guard let id = circleID, let session else { throw DemoError.missing }
-        _ = try await request("rest/v1/check_ins", method: "POST", body: ["circle_id": id.uuidString, "sender_id": session.user.id.uuidString, "body": "Your demo caregiver suggested a check-in or a quiet break."])
-        try await refresh(); message = "Check-in saved on the server. The survivor sees it when their app refreshes. No remote iOS push is sent."
+        _ = try await request("rest/v1/check_ins", method: "POST", body: ["circle_id": id.uuidString, "sender_id": session.user.id.uuidString, "category": "general", "body": "Your caregiver is thinking of you. How are you doing? You can log how you feel or take a quiet break."])
+        try await refresh() // The send button animates success; no alert.
     }
     func dismissCheckIn(_ id: UUID) async throws { _ = try await request("rest/v1/check_ins?id=eq.\(id.uuidString)", method: "DELETE"); try await refresh() }
     // Upsert the APNs device token for this signed-in user. The device_tokens table
@@ -576,7 +603,7 @@ private enum SessionKeychain {
     func requestSymptomBreak() async throws {
         guard let id = circleID, let session else { throw DemoError.missing }
         _ = try await request("rest/v1/check_ins", method: "POST", body: ["circle_id": id.uuidString, "sender_id": session.user.id.uuidString, "category": "symptom_break", "body": "A caregiver noticed a possible symptom and suggests taking a break."])
-        try await refresh(); message = "Saved on the server. Live cross-device push requires a paid Apple Developer account and configured APNs; until then the survivor sees this on the next foreground refresh (the app refreshes every 15 seconds while open). This is a supportive prompt, not a diagnosis."
+        try await refresh() // The send button animates success; no alert.
     }
     func upload(_ source: URL, displayName: String? = nil) async throws {
         guard let id = circleID, let session, can(.attachments, .add) else { throw DemoError.denied }

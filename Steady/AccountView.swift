@@ -22,6 +22,7 @@ struct AccountView: View {
     @State private var inviteRole: DemoRole = .caregiver
     @State private var invitationToken = ""
     @State private var acceptToken = ""
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var codeRole: DemoRole = .caregiver
     @State private var codeName = ""
     @State private var codeDetail = ""
@@ -55,6 +56,8 @@ struct AccountView: View {
                         circlesSection
                         if client.circles.isEmpty, accountRole != .survivor { joinSection }
                         if client.circleID != nil {
+                            // Prompts go at the top so the survivor notices them when they slide in.
+                            if accountRole == .survivor || accountRole == .caregiver { checkInSection }
                             if accountRole == .survivor, client.role == "survivor" {
                                 careTeamSection
                                 Section(secondary: "Sharing") {
@@ -66,8 +69,8 @@ struct AccountView: View {
                                     SharedSurvivorProfileView(profile: profile)
                                 }
                             }
+                            rosterSection
                             journalSection
-                            if accountRole == .survivor || accountRole == .caregiver { checkInSection }
                         }
                     }
                     accountSection
@@ -481,6 +484,22 @@ struct AccountView: View {
             }
         }
     }
+    @ViewBuilder private var rosterSection: some View {
+        if !client.roster.isEmpty {
+            Section("Who is in this circle") {
+                ForEach(client.roster) { person in
+                    let name = person.role == "survivor" ? "Survivor" : (person.display_name ?? person.role.capitalized)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(person.is_you ? "\(name) (you)" : name)
+                        if person.role != "survivor" {
+                            Text(person.details.map { "\(person.role.capitalized) · \($0)" } ?? person.role.capitalized)
+                                .font(.caption).foregroundStyle(Palette.secondaryText)
+                        }
+                    }
+                }
+            }.accessibilityIdentifier("circleRoster")
+        }
+    }
     private var membersSection: some View {
         Section {
             if client.members.isEmpty { Text("No one has joined your circle yet.").foregroundStyle(Palette.secondaryText) }
@@ -510,18 +529,53 @@ struct AccountView: View {
             }
         }
     }
-    private var checkInSection: some View {
-        Section(secondary: "Check-ins") {
-            if client.role == "caregiver" {
-                Button("Suggest a survivor check-in") { Task { await perform { try await client.checkIn() } } }.disabled(busy)
-                Button("I noticed a possible symptom - suggest a break") { Task { await perform { try await client.requestSymptomBreak() } } }.disabled(busy)
-                Text("This is a supportive prompt from you, not a diagnosis and not a prediction of overload. Live cross-device push needs a paid Apple Developer account and configured APNs; until then the survivor sees it on the next foreground refresh, and in local demo mode via a same-device notification.").font(.footnote).foregroundStyle(Palette.secondaryText)
+    @ViewBuilder private var checkInSection: some View {
+        if client.role == "caregiver" {
+            Section {
+                CheckInSendButton(kind: .checkIn) { await sendPrompt { try await client.checkIn() } }
+                    .listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                CheckInSendButton(kind: .takeBreak) { await sendPrompt { try await client.requestSymptomBreak() } }
+                    .listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                ForEach(client.checkIns) { checkIn in
+                    let kind = CheckInKind(category: checkIn.category)
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(kind.sentTitle).font(.subheadline.weight(.semibold))
+                            Text("Waiting for your survivor · \(checkIn.sentAt?.formatted(.relative(presentation: .named)) ?? "")")
+                                .font(.caption).foregroundStyle(Palette.secondaryText)
+                        }
+                    } icon: { Image(systemName: kind.symbol).foregroundStyle(kind.tint) }
+                    .transition(.checkInArrival(reduceMotion: reduceMotion))
+                    .accessibilityIdentifier("sentCheckIn")
+                }
+            } header: {
+                Text("Check in with your survivor")
+            } footer: {
+                Text("They see it the next time their Steady app refreshes, within about 15 seconds while it is open. A sent prompt leaves this list once they dismiss it. This is support, not a diagnosis.")
             }
-            ForEach(client.checkIns) { checkIn in
-                Text(checkIn.body)
-                if client.role == "survivor" { Button("Dismiss check-in") { Task { await perform { try await client.dismissCheckIn(checkIn.id) } } }.disabled(busy) }
+            .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.8), value: client.checkIns.map(\.id))
+        } else if client.role == "survivor", !client.checkIns.isEmpty {
+            Section {
+                ForEach(client.checkIns) { checkIn in
+                    CheckInArrivalCard(kind: CheckInKind(category: checkIn.category), message: checkIn.body,
+                                       sentAt: checkIn.sentAt, busy: busy) {
+                        Task { await perform { try await client.dismissCheckIn(checkIn.id) } }
+                    }
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                    .transition(.checkInArrival(reduceMotion: reduceMotion))
+                }
             }
+            .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.8), value: client.checkIns.map(\.id))
         }
+    }
+    /// Like perform, but tells the send button whether the prompt was saved.
+    private func sendPrompt(_ operation: () async throws -> Void) async -> Bool {
+        guard !busy else { return false }; busy = true; defer { busy = false }
+        do { try await operation(); return true }
+        catch is CancellationError { return false }
+        catch let error as URLError where error.code == .cancelled { return false }
+        catch { client.message = error.localizedDescription; return false }
     }
     private func perform(_ operation: () async throws -> Void) async {
         guard !busy else { return }; busy = true; defer { busy = false }
