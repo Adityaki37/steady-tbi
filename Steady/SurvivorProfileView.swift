@@ -220,9 +220,17 @@ struct SurvivorProfileView: View {
 
     private var injuryDateCalendar: some View {
         VStack {
-            DatePicker("Injury date", selection: $pendingInjuryDate, in: ...Date.now, displayedComponents: .date)
+            // Tapping a day saves it right away, so closing the calendar by tapping outside keeps it.
+            DatePicker("Injury date", selection: Binding(
+                get: { pendingInjuryDate },
+                set: { day in
+                    pendingInjuryDate = day
+                    useInjuryDate(day)
+                }
+            ), in: ...Date.now, displayedComponents: .date)
                 .datePickerStyle(.graphical)
                 .labelsHidden()
+                .accessibilityIdentifier("injuryDateCalendar")
             HStack {
                 if draft.injury_date != nil {
                     Button("Clear date") {
@@ -233,15 +241,20 @@ struct SurvivorProfileView: View {
                 }
                 Spacer()
                 Button("Use date") {
-                    let format = SurvivorProfile.dateFormat
-                    format.timeZone = timeZone
-                    draft.injury_date = format.string(from: pendingInjuryDate)
+                    useInjuryDate(pendingInjuryDate)
                     showingInjuryDate = false
                 }
                 .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("useInjuryDate")
             }
         }
         .padding()
+    }
+
+    private func useInjuryDate(_ day: Date) {
+        let format = SurvivorProfile.dateFormat
+        format.timeZone = timeZone
+        draft.injury_date = format.string(from: day)
     }
 
     private var symptoms: some View {

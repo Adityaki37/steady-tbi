@@ -13,6 +13,7 @@ struct AccountView: View {
     @State private var profileRole: DemoRole?
     @State private var busy = false
     @State private var showingRoster = false
+    @State private var ownProfile: SurvivorProfile?
     @State private var kind: RecordKind = .symptoms
     @State private var editor = false
     @State private var editing: CloudRecord?
@@ -130,6 +131,7 @@ struct AccountView: View {
                     SurvivorProfileView(profile: editor.profile) { profile in
                         guard client.session?.user.id == editor.id else { throw CancellationError() }
                         try await client.saveSurvivorProfile(profile)
+                        ownProfile = profile
                     }
                 }
                 .fileImporter(isPresented: $importing, allowedContentTypes: [.png,.jpeg,.pdf], allowsMultipleSelection: false) { result in
@@ -160,6 +162,7 @@ struct AccountView: View {
             joiningAnotherCircle = false; acceptToken = ""; inviteEmail = ""; invitationToken = ""; createdCode = ""
             inviteRole = .caregiver
             profileRole = nil
+            ownProfile = nil
             if profileEditor?.id != userID { profileEditor = nil }
             if setupErrorFor != userID { setupErrorFor = nil }
             if userID != nil {
@@ -173,6 +176,7 @@ struct AccountView: View {
                 let profile = try await client.loadSurvivorProfile()
                 guard !Task.isCancelled, client.session?.user.id == id else { return }
                 setupErrorFor = nil
+                ownProfile = profile
                 if profile == nil && profileEditor == nil { profileEditor = ProfileEditor(id: id, profile: nil) }
             } catch is CancellationError {
             } catch {
@@ -261,10 +265,15 @@ struct AccountView: View {
                         let profile = try await client.loadSurvivorProfile()
                         guard client.session?.user.id == id else { return }
                         setupErrorFor = nil
+                        ownProfile = profile
                         profileEditor = ProfileEditor(id: id, profile: profile)
                     }
                 }
             }.disabled(busy)
+            if let day = ownProfile?.injury_date.flatMap({ SurvivorProfile.dateFormat.date(from: $0) }) {
+                LabeledContent("Injury date", value: day.formatted(date: .long, time: .omitted))
+                    .accessibilityIdentifier("savedInjuryDate")
+            }
             if let userID = client.session?.user.id {
                 NavigationLink("Activity log") {
                     ActivityLogView(load: client.loadActivities, save: client.saveActivity, remove: client.deleteActivity)
