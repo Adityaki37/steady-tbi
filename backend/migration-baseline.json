@@ -33,6 +33,14 @@
     {
       "file": "20261120044500_fix_set_member_details.sql",
       "sha256": "3934f68362872eef2b3cf7adb82be8221150ba6ed2b7fa9fb4586712740244d0"
+    },
+    {
+      "file": "20261130010000_merge_clinical_roles.sql",
+      "sha256": "42dacaf12d30ffbd55b86e600f4aad7fa151ae3801d782b64eafaeed1bc2b2db"
+    },
+    {
+      "file": "20261202210000_circle_roster.sql",
+      "sha256": "8fc6fb65770429d0e0c524ca9ee55f7b0df8474dac7ec47c5c83687ede98b1fe"
     }
   ]
 }

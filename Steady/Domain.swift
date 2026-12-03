@@ -89,6 +89,17 @@ public struct ActivityEntry: Codable, Identifiable, Equatable {
         self.symptoms = symptoms.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Start and end times; the stored duration is the minutes between them.
+    public init(id: UUID = UUID(), activity: String, startedAt: Date, endedAt: Date, fatigue: Int, symptoms: String) {
+        let minutes = Int((endedAt.timeIntervalSince(startedAt) / 60).rounded())
+        self.init(id: id, activity: activity, startedAt: startedAt, durationMinutes: minutes, fatigue: fatigue, symptoms: symptoms)
+    }
+
+    public var endedAt: Date { startedAt.addingTimeInterval(Double(durationMinutes) * 60) }
+
+    /// Entered in advance: it has not ended yet, so fatigue is not rated yet.
+    public func isPlanned(now: Date = Date()) -> Bool { endedAt > now }
+
     private enum CodingKeys: String, CodingKey {
         case id, activity, fatigue, symptoms
         case startedAt = "started_at"
@@ -100,7 +111,7 @@ public struct ActivityEntry: Codable, Identifiable, Equatable {
             throw DemoError.invalid("Enter an activity name of up to 100 characters.")
         }
         guard (1...Int(Int32.max)).contains(durationMinutes) else {
-            throw DemoError.invalid("Enter a positive duration in whole minutes.")
+            throw DemoError.invalid("Choose an end time at least 1 minute after the start time.")
         }
         guard (0...5).contains(fatigue) else { throw DemoError.invalid("Choose a fatigue rating from 0 to 5.") }
         guard symptoms.unicodeScalars.count <= 1000 else { throw DemoError.invalid("Use up to 1,000 characters for symptoms.") }
@@ -511,7 +522,7 @@ public struct ClinicianSummary: Equatable {
         return ClinicianSummary(
             generatedAt: generated, period: period, startDate: start,
             symptoms: list(.symptoms),
-            activities: (state.activities ?? []).filter { inPeriod($0.startedAt) }.sorted { $0.startedAt > $1.startedAt },
+            activities: (state.activities ?? []).filter { inPeriod($0.startedAt) && !$0.isPlanned(now: generated) }.sorted { $0.startedAt > $1.startedAt },
             observations: list(.observations), notes: list(.notes), files: list(.attachments))
     }
     public func reset(_ role: DemoRole) throws { guard role == .survivor else { throw DemoError.denied }; try commit(.seed()) }

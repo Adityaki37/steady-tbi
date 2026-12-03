@@ -12,6 +12,7 @@ struct AccountView: View {
     @State private var creating = false
     @State private var profileRole: DemoRole?
     @State private var busy = false
+    @State private var showingRoster = false
     @State private var kind: RecordKind = .symptoms
     @State private var editor = false
     @State private var editing: CloudRecord?
@@ -54,6 +55,7 @@ struct AccountView: View {
                     if let accountRole {
                         if accountRole == .survivor { survivorSection }
                         circlesSection
+                        if client.circleID != nil { rosterSection }
                         if client.circles.isEmpty, accountRole != .survivor { joinSection }
                         if client.circleID != nil {
                             // Prompts go at the top so the survivor notices them when they slide in.
@@ -69,7 +71,6 @@ struct AccountView: View {
                                     SharedSurvivorProfileView(profile: profile)
                                 }
                             }
-                            rosterSection
                             journalSection
                         }
                     }
@@ -84,6 +85,12 @@ struct AccountView: View {
                 }
             }.navigationTitle(accountRole.map { "\($0.title) workspace" } ?? "Steady").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
+                    if client.session != nil, client.circleID != nil, !client.roster.isEmpty {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("Care circle", systemImage: "person.3") { showingRoster = true }
+                                .accessibilityIdentifier("circleRosterToolbar")
+                        }
+                    }
                     if client.session != nil {
                         ToolbarItem(placement: .primaryAction) {
                             Menu("Account", systemImage: "person.crop.circle") {
@@ -98,6 +105,9 @@ struct AccountView: View {
                 }
                 .refreshable {
                     if client.session != nil { await perform { try await client.loadCircles() } }
+                }
+                .sheet(isPresented: $showingRoster) {
+                    CircleRosterView(roster: client.roster) { showingRoster = false }
                 }
                 .sheet(isPresented: $editor) { CloudEditor(client: client, kind: kind, existing: nil) }
                 .sheet(item: $editing) { CloudEditor(client: client, kind: RecordKind(rawValue: $0.kind) ?? .notes, existing: $0) }
@@ -484,20 +494,15 @@ struct AccountView: View {
             }
         }
     }
+    /// One tap from the top of every member's workspace.
     @ViewBuilder private var rosterSection: some View {
         if !client.roster.isEmpty {
-            Section("Who is in this circle") {
-                ForEach(client.roster) { person in
-                    let name = person.role == "survivor" ? "Survivor" : (person.display_name ?? person.role.capitalized)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(person.is_you ? "\(name) (you)" : name)
-                        if person.role != "survivor" {
-                            Text(person.details.map { "\(person.role.capitalized) · \($0)" } ?? person.role.capitalized)
-                                .font(.caption).foregroundStyle(Palette.secondaryText)
-                        }
-                    }
-                }
-            }.accessibilityIdentifier("circleRoster")
+            Section {
+                Button { showingRoster = true } label: {
+                    Label("Care circle · \(client.roster.count) \(client.roster.count == 1 ? "person" : "people")",
+                          systemImage: "person.3")
+                }.accessibilityIdentifier("openCircleRoster")
+            }
         }
     }
     private var membersSection: some View {
@@ -648,6 +653,55 @@ struct CloudEditor: View {
                         }.disabled(saving || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || title.count > 100 || note.count > 3000)
                     }
                 }.interactiveDismissDisabled(saving)
+        }
+    }
+}
+
+/// Everyone in the circle sees the same list: role, name and details. No emails.
+struct CircleRosterView: View {
+    let roster: [CircleRosterEntry]
+    let done: () -> Void
+    private static let order = ["survivor": 0, "caregiver": 1, "clinician": 2]
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(roster.sorted { (Self.order[$0.role] ?? 9) < (Self.order[$1.role] ?? 9) }) { person in
+                    HStack(spacing: 12) {
+                        Image(systemName: icon(person.role))
+                            .foregroundStyle(Palette.primaryFill)
+                            .frame(width: 28)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(name(person) + (person.is_you ? " (you)" : "")).font(.headline)
+                            Text(subtitle(person)).font(.subheadline).foregroundStyle(Palette.secondaryText)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .accessibilityIdentifier("circleRoster")
+            .navigationTitle("Care circle")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done", action: done) } }
+        }
+    }
+
+    private func name(_ person: CircleRosterEntry) -> String {
+        if person.role == "survivor" { return person.display_name ?? "Survivor" }
+        return person.display_name ?? person.role.capitalized
+    }
+    private func subtitle(_ person: CircleRosterEntry) -> String {
+        let role = person.role.capitalized
+        guard let details = person.details, !details.isEmpty else { return role }
+        return "\(role) · \(details)"
+    }
+    private func icon(_ role: String) -> String {
+        switch role {
+        case "survivor": "heart.circle"
+        case "caregiver": "person.2.circle"
+        default: "stethoscope.circle"
         }
     }
 }

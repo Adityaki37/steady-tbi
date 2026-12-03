@@ -232,3 +232,31 @@ struct FilePreview: Identifiable { let id = UUID(); let url: URL }
         UserDefaults.standard.set(enabled, forKey: Self.enabledKey)
     }
 }
+
+/// A local reminder at the end time of an activity entered in advance.
+/// Tapping it opens the 1-5 feeling screen, like a random feeling reminder.
+enum ActivityReminders {
+    static let identifierPrefix = "steady-activity-"
+    static func identifier(_ id: UUID) -> String { identifierPrefix + id.uuidString }
+
+    /// Replaces any reminder for this activity. Ended activities get none.
+    static func schedule(_ entry: ActivityEntry, now: Date = Date()) async {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [identifier(entry.id)])
+        guard entry.endedAt > now else { return }
+        let allowed = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
+        guard allowed else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "How are you feeling?"
+        content.body = "\(entry.activity) just ended. Tap to rate how you feel, from 1 to 5."
+        content.sound = .default
+        let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: entry.endedAt)
+        let request = UNNotificationRequest(identifier: identifier(entry.id), content: content,
+                                            trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false))
+        try? await center.add(request)
+    }
+
+    static func cancel(_ id: UUID) {
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [identifier(id)])
+    }
+}

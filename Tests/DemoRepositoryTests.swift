@@ -189,8 +189,18 @@ final class DemoRepositoryTests: XCTestCase {
             XCTAssertThrowsError(try repository.clinicianSummary(role, period: .all))
         }
         try repository.add(.survivor, .symptoms, title: "Fictional headache", body: "After reading.", severity: 5)
-        try repository.saveActivity(.survivor, ActivityEntry(activity: "Grocery trip", startedAt: clock.addingTimeInterval(-3600),
+        try repository.saveActivity(.survivor, ActivityEntry(activity: "Grocery trip", startedAt: clock.addingTimeInterval(-7200),
                                                              durationMinutes: 90, fatigue: 4, symptoms: "Dizzy"), editing: false)
+        // Entered in advance with start and end times: kept in the log, left out of the report until it ends.
+        let planned = ActivityEntry(activity: "Fictional appointment", startedAt: clock.addingTimeInterval(86_400),
+                                    endedAt: clock.addingTimeInterval(86_400 + 45 * 60), fatigue: 0, symptoms: "")
+        XCTAssertEqual(planned.durationMinutes, 45)
+        XCTAssertEqual(planned.endedAt, clock.addingTimeInterval(86_400 + 45 * 60))
+        XCTAssertTrue(planned.isPlanned(now: clock))
+        try repository.saveActivity(.survivor, planned, editing: false)
+        XCTAssertEqual(try repository.activityEntries(.survivor).count, 2)
+        XCTAssertThrowsError(try ActivityEntry(activity: "Backwards", startedAt: clock, endedAt: clock.addingTimeInterval(-60),
+                                               fatigue: 0, symptoms: "").validate())
 
         let week = try repository.clinicianSummary(.survivor, period: .week)
         XCTAssertEqual(week.symptoms.map(\.title), ["Fictional headache"], "Seeded entries are older than 7 days")

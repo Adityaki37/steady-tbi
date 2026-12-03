@@ -146,9 +146,9 @@ final class SteadyUITests: XCTestCase {
         XCTAssertTrue(name.waitForExistence(timeout: 10))
         name.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
         app.typeText("Fictional reading session")
-        let minutes = app.textFields["activityDuration"]
-        minutes.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
-        app.typeText("25")
+        // Start and end default to the half hour that just ended.
+        XCTAssertTrue(app.datePickers["activityStart"].exists || app.otherElements["activityStart"].exists)
+        XCTAssertTrue(app.datePickers["activityEnd"].exists || app.otherElements["activityEnd"].exists)
         app.buttons["activityFatigue"].tap()
         let rating = app.buttons["3"].exists ? app.buttons["3"] : app.menuItems["3"]
         XCTAssertTrue(rating.waitForExistence(timeout: 5))
@@ -160,11 +160,10 @@ final class SteadyUITests: XCTestCase {
         app.buttons["saveActivity"].tap()
         let saved = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Fictional reading session")).firstMatch
         XCTAssertTrue(saved.waitForExistence(timeout: 10))
-        XCTAssertTrue(saved.label.contains("25 min"))
+        XCTAssertTrue(saved.label.contains("30 min"))
         XCTAssertTrue(saved.label.contains("Headache"))
         saved.tap()
         XCTAssertEqual(name.value as? String, "Fictional reading session")
-        XCTAssertEqual(minutes.value as? String, "25")
         XCTAssertTrue(app.buttons["activityFatigue"].label.contains("3") || (app.buttons["activityFatigue"].value as? String) == "3")
     }
 

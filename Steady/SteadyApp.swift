@@ -28,8 +28,9 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
     }
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
-        // Tapping a feeling reminder opens the app straight to the 1-5 rating screen.
-        if response.notification.request.identifier.hasPrefix(FeelingReminders.identifierPrefix),
+        // Tapping a feeling or activity-ended reminder opens the app straight to the 1-5 rating screen.
+        let id = response.notification.request.identifier
+        if id.hasPrefix(FeelingReminders.identifierPrefix) || id.hasPrefix(ActivityReminders.identifierPrefix),
            response.actionIdentifier == UNNotificationDefaultActionIdentifier {
             Task { @MainActor in FeelingPrompt.shared.isShowing = true }
         }
