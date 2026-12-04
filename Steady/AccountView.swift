@@ -13,7 +13,7 @@ struct AccountView: View {
     @State private var profileRole: DemoRole?
     @State private var busy = false
     @State private var ownProfile: SurvivorProfile?
-    @State private var tabs = TabHistory<WorkspaceTab>(.home, home: .home)
+    @State private var tabs = TabHistory<WorkspaceTab>(.today, home: .today)
     @State private var kind: RecordKind = .symptoms
     @State private var editor = false
     @State private var editing: CloudRecord?
@@ -47,7 +47,7 @@ struct AccountView: View {
         let role: DemoRole?
         let retry: UUID
     }
-    private enum WorkspaceTab: Hashable { case home, journal, circle, account }
+    private enum WorkspaceTab: Hashable { case today, journal, files, circle, control }
 
     var body: some View {
         Group {
@@ -125,7 +125,7 @@ struct AccountView: View {
             inviteRole = .caregiver
             profileRole = nil
             ownProfile = nil
-            tabs.reset(.home)
+            tabs.reset(.today)
             if profileEditor?.id != userID { profileEditor = nil }
             if setupErrorFor != userID { setupErrorFor = nil }
             if userID != nil {
@@ -167,19 +167,23 @@ struct AccountView: View {
 
     private func workspaceTabs(_ accountRole: DemoRole) -> some View {
         TabView(selection: Binding(get: { tabs.current }, set: { tabs.select($0) })) {
-            workspaceTab("\(accountRole.title) workspace") { homeTab(accountRole) }
-                .tabItem { Label("Home", systemImage: "house") }.tag(WorkspaceTab.home)
+            workspaceTab("Today") { homeTab(accountRole) }
+                .tabItem { Label("Today", systemImage: "sun.max") }.tag(WorkspaceTab.today)
             workspaceTab("Journal") {
-                if client.circleID != nil { journalSection } else { noCircleSection }
+                if client.circleID != nil { recordsSection(journalKind, files: false) } else { noCircleSection }
             }
                 .tabItem { Label("Journal", systemImage: "book.closed") }.tag(WorkspaceTab.journal)
+            workspaceTab("Files") {
+                if client.circleID != nil { recordsSection(.attachments, files: true) } else { noCircleSection }
+            }
+                .tabItem { Label("Files", systemImage: "folder") }.tag(WorkspaceTab.files)
             workspaceTab("Care circle") { circleTab(accountRole) }
                 .tabItem { Label("Circle", systemImage: "person.3") }.tag(WorkspaceTab.circle)
-            workspaceTab("Account") {
-                accountSection
-                signOutSection
+            // Only the survivor controls who sees what.
+            if accountRole == .survivor {
+                workspaceTab("Control") { controlTab }
+                    .tabItem { Label("Control", systemImage: "hand.raised") }.tag(WorkspaceTab.control)
             }
-                .tabItem { Label("Account", systemImage: "person.crop.circle") }.tag(WorkspaceTab.account)
         }
     }
 
@@ -189,6 +193,34 @@ struct AccountView: View {
                 .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
                 .tabBackButton(tabs.canGoBack) { tabs.goBack() }
                 .refreshable { await perform { try await client.loadCircles() } }
+                .toolbar {
+                    ToolbarItem(placement: .primaryAction) {
+                        Menu("Account", systemImage: "person.crop.circle") {
+                            Text(accountLabel(client.session?.user.email ?? "Signed in"))
+                            Button("Sign out", role: .destructive) {
+                                email = ""; password = ""; creating = false
+                                Task { await client.signOut() }
+                            }
+                        }
+                        .disabled(busy)
+                        .accessibilityIdentifier("accountMenu")
+                    }
+                }
+        }
+    }
+
+    /// The Journal tab never shows files; those have their own tab.
+    private var journalKind: RecordKind { kind == .attachments ? .symptoms : kind }
+
+    @ViewBuilder private var controlTab: some View {
+        if client.circleID == nil {
+            noCircleSection
+        } else if client.role == "survivor" {
+            invitationsSection
+            membersSection
+            accessSection
+        } else {
+            Section { Text("Only the survivor who owns this circle can change sharing.").foregroundStyle(Palette.secondaryText) }
         }
     }
 
@@ -219,17 +251,14 @@ struct AccountView: View {
             }.accessibilityIdentifier("circleRoster")
             if accountRole == .survivor, client.role == "survivor" {
                 careTeamSection
-                Section(secondary: "Sharing") {
-                    NavigationLink("Manage sharing") { sharingView }
-                }
             }
         }
     }
 
     private var noCircleSection: some View {
         Section {
-            Text("Join or create a circle on the Home tab first.").foregroundStyle(Palette.secondaryText)
-            Button("Go to Home") { tabs.select(.home) }
+            Text("Join or create a circle on the Today tab first.").foregroundStyle(Palette.secondaryText)
+            Button("Go to Today") { tabs.select(.today) }
         }
     }
 
@@ -375,22 +404,15 @@ struct AccountView: View {
             }.disabled(busy || acceptToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
     }
-    private var sharingView: some View {
-        Form {
-            if client.role == "survivor" {
-                invitationsSection
-                membersSection
-                accessSection
-            } else {
-                ContentUnavailableView("Sharing unavailable", systemImage: "person.crop.circle.badge.exclamationmark")
+    private func recordsSection(_ kind: RecordKind, files: Bool) -> some View {
+        Section(secondary: files ? "Shared files" : "Shared journal") {
+            if !files {
+                Picker("Type", selection: Binding(get: { journalKind }, set: { self.kind = $0 })) {
+                    ForEach(RecordKind.allCases.filter { $0 != .attachments }) { Text($0.title).tag($0) }
+                }
             }
-        }.navigationTitle("Manage sharing")
-    }
-    private var journalSection: some View {
-        Section(secondary: "Shared journal") {
-            Picker("Type", selection: $kind) { ForEach(RecordKind.allCases) { Text($0.title).tag($0) } }
             if client.can(kind, .add) {
-                Button(journalAddTitle) { if kind == .attachments { importing = true } else { editor = true } }.disabled(busy)
+                Button(addTitle(kind)) { if kind == .attachments { importing = true } else { self.kind = kind; editor = true } }.disabled(busy)
                 if kind == .attachments {
                     Button("Upload sample MRI illustration") {
                         guard let url = Bundle.main.url(forResource: "Fictional-brain-MRI", withExtension: "png", subdirectory: "SteadyResources") else { return }
@@ -425,7 +447,7 @@ struct AccountView: View {
             }
         }
     }
-    private var journalAddTitle: String {
+    private func addTitle(_ kind: RecordKind) -> String {
         switch kind {
         case .attachments: return "Import a file"
         case .notes where accountRole == .clinician: return "Add a clinician note"
