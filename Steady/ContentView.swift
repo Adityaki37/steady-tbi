@@ -95,20 +95,15 @@ private struct ReadingScrollSurface: ViewModifier {
     }
 }
 
-/// Remembers the tabs a person visited, so a Back arrow can return to the last one.
+/// The selected tab plus the home tab, the first screen after signing in. Back always goes home.
 struct TabHistory<Tab: Hashable> {
     private(set) var current: Tab
-    private var previous: [Tab] = []
-    init(_ start: Tab) { current = start }
-    var canGoBack: Bool { !previous.isEmpty }
-    mutating func select(_ tab: Tab) {
-        guard tab != current else { return }
-        previous.append(current)
-        if previous.count > 20 { previous.removeFirst() }
-        current = tab
-    }
-    mutating func goBack() { if let last = previous.popLast() { current = last } }
-    mutating func reset(_ tab: Tab) { previous = []; current = tab }
+    let home: Tab
+    init(_ start: Tab, home: Tab) { current = start; self.home = home }
+    var canGoBack: Bool { current != home }
+    mutating func select(_ tab: Tab) { current = tab }
+    mutating func goBack() { current = home }
+    mutating func reset(_ tab: Tab) { current = tab }
 }
 
 extension View {
@@ -123,7 +118,7 @@ extension View {
                             Text("Back")
                         }
                     }
-                    .accessibilityLabel("Back to previous screen")
+                    .accessibilityLabel("Back to home")
                     .accessibilityIdentifier("tabBack")
                 }
             }
@@ -135,7 +130,7 @@ struct ContentView: View {
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var feelingPrompt = FeelingPrompt.shared
     @State private var previewingDemo = false
-    @State private var tabs = TabHistory<DemoTab>(.settings)
+    @State private var tabs = TabHistory<DemoTab>(.settings, home: .today)
 
     private enum DemoTab: Hashable {
         case today, journal, files, control, settings

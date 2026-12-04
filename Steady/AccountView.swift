@@ -13,7 +13,7 @@ struct AccountView: View {
     @State private var profileRole: DemoRole?
     @State private var busy = false
     @State private var ownProfile: SurvivorProfile?
-    @State private var tabs = TabHistory<WorkspaceTab>(.home)
+    @State private var tabs = TabHistory<WorkspaceTab>(.home, home: .home)
     @State private var kind: RecordKind = .symptoms
     @State private var editor = false
     @State private var editing: CloudRecord?
