@@ -12,8 +12,8 @@ struct AccountView: View {
     @State private var creating = false
     @State private var profileRole: DemoRole?
     @State private var busy = false
-    @State private var showingRoster = false
     @State private var ownProfile: SurvivorProfile?
+    @State private var tabs = TabHistory<WorkspaceTab>(.home)
     @State private var kind: RecordKind = .symptoms
     @State private var editor = false
     @State private var editing: CloudRecord?
@@ -47,69 +47,32 @@ struct AccountView: View {
         let role: DemoRole?
         let retry: UUID
     }
+    private enum WorkspaceTab: Hashable { case home, journal, circle, account }
+
     var body: some View {
-        NavigationStack {
-            Form {
-                if client.config == nil { setupSection }
-                else if client.session == nil { signInSection }
-                else {
-                    if let accountRole {
-                        if accountRole == .survivor { survivorSection }
-                        circlesSection
-                        if client.circleID != nil { rosterSection }
-                        if client.circles.isEmpty, accountRole != .survivor { joinSection }
-                        if client.circleID != nil {
-                            // Prompts go at the top so the survivor notices them when they slide in.
-                            if accountRole == .survivor || accountRole == .caregiver { checkInSection }
-                            if accountRole == .survivor, client.role == "survivor" {
-                                careTeamSection
-                                Section(secondary: "Sharing") {
-                                    NavigationLink("Manage sharing") { sharingView }
-                                }
+        Group {
+            if client.config != nil, client.session != nil, let accountRole {
+                workspaceTabs(accountRole)
+            } else {
+                NavigationStack {
+                    Form {
+                        if client.config == nil { setupSection }
+                        else if client.session == nil { signInSection }
+                        else { accountSection }
+                        if client.session == nil {
+                            Section {
+                                Button("Demo settings", action: openDemo)
+                                    .disabled(busy)
+                                    .accessibilityIdentifier("openDemoSettings")
                             }
-                            if let profile = client.sharedSurvivorProfile {
-                                Section("Shared survivor profile") {
-                                    SharedSurvivorProfileView(profile: profile)
-                                }
-                            }
-                            journalSection
+                        } else {
+                            signOutSection
                         }
                     }
-                    accountSection
+                    .navigationTitle("Steady").navigationBarTitleDisplayMode(.inline)
                 }
-                if client.session == nil {
-                    Section {
-                        Button("Demo settings", action: openDemo)
-                            .disabled(busy)
-                            .accessibilityIdentifier("openDemoSettings")
-                    }
-                }
-            }.navigationTitle(accountRole.map { "\($0.title) workspace" } ?? "Steady").navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    if client.session != nil, client.circleID != nil, !client.roster.isEmpty {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button("Care circle", systemImage: "person.3") { showingRoster = true }
-                                .accessibilityIdentifier("circleRosterToolbar")
-                        }
-                    }
-                    if client.session != nil {
-                        ToolbarItem(placement: .primaryAction) {
-                            Menu("Account", systemImage: "person.crop.circle") {
-                                Button("Sign out", role: .destructive) {
-                                    email = ""; password = ""; creating = false
-                                    Task { await client.signOut() }
-                                }
-                            }
-                            .disabled(busy)
-                        }
-                    }
-                }
-                .refreshable {
-                    if client.session != nil { await perform { try await client.loadCircles() } }
-                }
-                .sheet(isPresented: $showingRoster) {
-                    CircleRosterView(roster: client.roster) { showingRoster = false }
-                }
+            }
+        }
                 .sheet(isPresented: $editor) { CloudEditor(client: client, kind: kind, existing: nil) }
                 .sheet(item: $editing) { CloudEditor(client: client, kind: RecordKind(rawValue: $0.kind) ?? .notes, existing: $0) }
                 .sheet(item: $preview) { item in
@@ -155,7 +118,6 @@ struct AccountView: View {
                     kind = role?.initialJournalKind ?? .symptoms
                 }
                 .onChange(of: push.deviceToken) { _, _ in Task { await registerPushTokenIfPossible() } }
-        }
         .id(client.session?.user.id)
         .onChange(of: client.session?.user.id) { _, userID in
             editing = nil; editor = false; preview = nil; deleting = nil; importing = false
@@ -163,6 +125,7 @@ struct AccountView: View {
             inviteRole = .caregiver
             profileRole = nil
             ownProfile = nil
+            tabs.reset(.home)
             if profileEditor?.id != userID { profileEditor = nil }
             if setupErrorFor != userID { setupErrorFor = nil }
             if userID != nil {
@@ -199,6 +162,84 @@ struct AccountView: View {
         }
         .onDisappear { preview = nil; client.clearVisibleData() }
         .alert("Account update", isPresented: Binding(get: { client.message != nil }, set: { if !$0 { client.message = nil } })) { Button("OK") { client.message = nil } } message: { Text(client.message ?? "") }
+    }
+    // MARK: Signed-in tabs
+
+    private func workspaceTabs(_ accountRole: DemoRole) -> some View {
+        TabView(selection: Binding(get: { tabs.current }, set: { tabs.select($0) })) {
+            workspaceTab("\(accountRole.title) workspace") { homeTab(accountRole) }
+                .tabItem { Label("Home", systemImage: "house") }.tag(WorkspaceTab.home)
+            workspaceTab("Journal") {
+                if client.circleID != nil { journalSection } else { noCircleSection }
+            }
+                .tabItem { Label("Journal", systemImage: "book.closed") }.tag(WorkspaceTab.journal)
+            workspaceTab("Care circle") { circleTab(accountRole) }
+                .tabItem { Label("Circle", systemImage: "person.3") }.tag(WorkspaceTab.circle)
+            workspaceTab("Account") {
+                accountSection
+                signOutSection
+            }
+                .tabItem { Label("Account", systemImage: "person.crop.circle") }.tag(WorkspaceTab.account)
+        }
+    }
+
+    private func workspaceTab<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        NavigationStack {
+            Form { content() }
+                .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+                .tabBackButton(tabs.canGoBack) { tabs.goBack() }
+                .refreshable { await perform { try await client.loadCircles() } }
+        }
+    }
+
+    @ViewBuilder private func homeTab(_ accountRole: DemoRole) -> some View {
+        if client.circleID != nil, accountRole == .survivor || accountRole == .caregiver {
+            // Prompts go at the top so the survivor notices them when they slide in.
+            checkInSection
+        }
+        if accountRole == .survivor { survivorSection }
+        circlesSection
+        if client.circles.isEmpty, accountRole != .survivor { joinSection }
+        if client.circleID != nil, let profile = client.sharedSurvivorProfile {
+            Section("Shared survivor profile") {
+                SharedSurvivorProfileView(profile: profile)
+            }
+        }
+    }
+
+    @ViewBuilder private func circleTab(_ accountRole: DemoRole) -> some View {
+        if client.circleID == nil {
+            noCircleSection
+        } else {
+            Section(secondary: "Who is in this circle") {
+                if client.roster.isEmpty {
+                    Text("No one to show yet. Pull down to refresh.").foregroundStyle(Palette.secondaryText)
+                }
+                ForEach(CircleRosterView.sorted(client.roster)) { CircleRosterRow(person: $0) }
+            }.accessibilityIdentifier("circleRoster")
+            if accountRole == .survivor, client.role == "survivor" {
+                careTeamSection
+                Section(secondary: "Sharing") {
+                    NavigationLink("Manage sharing") { sharingView }
+                }
+            }
+        }
+    }
+
+    private var noCircleSection: some View {
+        Section {
+            Text("Join or create a circle on the Home tab first.").foregroundStyle(Palette.secondaryText)
+            Button("Go to Home") { tabs.select(.home) }
+        }
+    }
+
+    private var signOutSection: some View {
+        Section {
+            Button("Sign out", role: .destructive) {
+                email = ""; password = ""; creating = false
+                Task { await client.signOut() }
+            }.disabled(busy)
+        }
     }
     private var setupSection: some View {
         Section(secondary: "Backend setup is pending") {
@@ -503,17 +544,6 @@ struct AccountView: View {
             }
         }
     }
-    /// One tap from the top of every member's workspace.
-    @ViewBuilder private var rosterSection: some View {
-        if !client.roster.isEmpty {
-            Section {
-                Button { showingRoster = true } label: {
-                    Label("Care circle · \(client.roster.count) \(client.roster.count == 1 ? "person" : "people")",
-                          systemImage: "person.3")
-                }.accessibilityIdentifier("openCircleRoster")
-            }
-        }
-    }
     private var membersSection: some View {
         Section {
             if client.members.isEmpty { Text("No one has joined your circle yet.").foregroundStyle(Palette.secondaryText) }
@@ -667,47 +697,42 @@ struct CloudEditor: View {
 }
 
 /// Everyone in the circle sees the same list: role, name and details. No emails.
-struct CircleRosterView: View {
-    let roster: [CircleRosterEntry]
-    let done: () -> Void
+enum CircleRosterView {
     private static let order = ["survivor": 0, "caregiver": 1, "clinician": 2]
+    static func sorted(_ roster: [CircleRosterEntry]) -> [CircleRosterEntry] {
+        roster.sorted { (order[$0.role] ?? 9) < (order[$1.role] ?? 9) }
+    }
+}
+
+struct CircleRosterRow: View {
+    let person: CircleRosterEntry
 
     var body: some View {
-        NavigationStack {
-            List {
-                ForEach(roster.sorted { (Self.order[$0.role] ?? 9) < (Self.order[$1.role] ?? 9) }) { person in
-                    HStack(spacing: 12) {
-                        Image(systemName: icon(person.role))
-                            .foregroundStyle(Palette.primaryFill)
-                            .frame(width: 28)
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(name(person) + (person.is_you ? " (you)" : "")).font(.headline)
-                            Text(subtitle(person)).font(.subheadline).foregroundStyle(Palette.secondaryText)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                    .accessibilityElement(children: .combine)
-                }
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .foregroundStyle(Palette.primaryFill)
+                .frame(width: 28)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(name + (person.is_you ? " (you)" : "")).font(.headline)
+                Text(subtitle).font(.subheadline).foregroundStyle(Palette.secondaryText)
             }
-            .accessibilityIdentifier("circleRoster")
-            .navigationTitle("Care circle")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done", action: done) } }
         }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
     }
 
-    private func name(_ person: CircleRosterEntry) -> String {
+    private var name: String {
         if person.role == "survivor" { return person.display_name ?? "Survivor" }
         return person.display_name ?? person.role.capitalized
     }
-    private func subtitle(_ person: CircleRosterEntry) -> String {
+    private var subtitle: String {
         let role = person.role.capitalized
         guard let details = person.details, !details.isEmpty else { return role }
         return "\(role) · \(details)"
     }
-    private func icon(_ role: String) -> String {
-        switch role {
+    private var icon: String {
+        switch person.role {
         case "survivor": "heart.circle"
         case "caregiver": "person.2.circle"
         default: "stethoscope.circle"

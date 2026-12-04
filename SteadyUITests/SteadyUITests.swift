@@ -136,6 +136,23 @@ final class SteadyUITests: XCTestCase {
         XCTAssertFalse(app.tabBars.buttons["Journal"].exists)
     }
 
+    func testBackArrowReturnsToThePreviousTab() {
+        launch()
+        // Demo settings -> Today (role picked) -> Journal -> Files.
+        openTab("Journal")
+        openTab("Files")
+        let back = app.buttons["tabBack"]
+        XCTAssertTrue(back.waitForExistence(timeout: 5), "Back arrow missing")
+        shot("tab-back-arrow")
+        back.tap()
+        XCTAssertTrue(app.tabBars.buttons["Journal"].isSelected, "Back should return to Journal")
+        app.buttons["tabBack"].tap()
+        XCTAssertTrue(app.tabBars.buttons["Today"].isSelected, "Back should return to Today")
+        app.buttons["tabBack"].tap()
+        XCTAssertTrue(app.tabBars.buttons["Demo settings"].isSelected, "Back should return to Demo settings")
+        XCTAssertFalse(app.buttons["tabBack"].exists, "No Back arrow once history is empty")
+    }
+
     func testLogAndReopenAnActivity() {
         launch()
         let log = app.buttons["Activity log"]

@@ -95,11 +95,47 @@ private struct ReadingScrollSurface: ViewModifier {
     }
 }
 
+/// Remembers the tabs a person visited, so a Back arrow can return to the last one.
+struct TabHistory<Tab: Hashable> {
+    private(set) var current: Tab
+    private var previous: [Tab] = []
+    init(_ start: Tab) { current = start }
+    var canGoBack: Bool { !previous.isEmpty }
+    mutating func select(_ tab: Tab) {
+        guard tab != current else { return }
+        previous.append(current)
+        if previous.count > 20 { previous.removeFirst() }
+        current = tab
+    }
+    mutating func goBack() { if let last = previous.popLast() { current = last } }
+    mutating func reset(_ tab: Tab) { previous = []; current = tab }
+}
+
+extension View {
+    /// Top-left Back arrow on a tab's first screen. Pushed screens keep the system back button.
+    func tabBackButton(_ show: Bool, action: @escaping () -> Void) -> some View {
+        toolbar {
+            if show {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(action: action) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "chevron.left").fontWeight(.semibold)
+                            Text("Back")
+                        }
+                    }
+                    .accessibilityLabel("Back to previous screen")
+                    .accessibilityIdentifier("tabBack")
+                }
+            }
+        }
+    }
+}
+
 struct ContentView: View {
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var feelingPrompt = FeelingPrompt.shared
     @State private var previewingDemo = false
-    @State private var demoTab: DemoTab = .settings
+    @State private var tabs = TabHistory<DemoTab>(.settings)
 
     private enum DemoTab: Hashable {
         case today, journal, files, control, settings
@@ -107,7 +143,7 @@ struct ContentView: View {
 
     var body: some View {
         AccountView {
-            demoTab = .settings
+            tabs.reset(.settings)
             previewingDemo = true
         }
         .fullScreenCover(isPresented: $previewingDemo) {
@@ -118,11 +154,15 @@ struct ContentView: View {
                         .toolbar { Button("Back to sign in") { previewingDemo = false } }
                 }
             } else {
-                TabView(selection: $demoTab) {
-                    NavigationStack { HomeView() }.tabItem { Label("Today", systemImage: "sun.max") }.tag(DemoTab.today)
-                    NavigationStack { JournalView() }.tabItem { Label("Journal", systemImage: "book.closed") }.tag(DemoTab.journal)
-                    NavigationStack { FilesView() }.tabItem { Label("Files", systemImage: "folder") }.tag(DemoTab.files)
-                    NavigationStack { SharingView() }.tabItem { Label("Control", systemImage: "hand.raised") }.tag(DemoTab.control)
+                TabView(selection: Binding(get: { tabs.current }, set: { tabs.select($0) })) {
+                    NavigationStack { HomeView().tabBackButton(tabs.canGoBack) { tabs.goBack() } }
+                        .tabItem { Label("Today", systemImage: "sun.max") }.tag(DemoTab.today)
+                    NavigationStack { JournalView().tabBackButton(tabs.canGoBack) { tabs.goBack() } }
+                        .tabItem { Label("Journal", systemImage: "book.closed") }.tag(DemoTab.journal)
+                    NavigationStack { FilesView().tabBackButton(tabs.canGoBack) { tabs.goBack() } }
+                        .tabItem { Label("Files", systemImage: "folder") }.tag(DemoTab.files)
+                    NavigationStack { SharingView().tabBackButton(tabs.canGoBack) { tabs.goBack() } }
+                        .tabItem { Label("Control", systemImage: "hand.raised") }.tag(DemoTab.control)
                     demoSettings.tabItem { Label("Demo settings", systemImage: "gearshape") }.tag(DemoTab.settings)
                 }
                 .id(store.role)
@@ -158,13 +198,14 @@ struct ContentView: View {
                     ForEach(DemoRole.allCases) { role in
                         Button("Preview \(role.title)") {
                             store.role = role
-                            demoTab = .today
+                            tabs.select(.today)
                         }
                     }
                 }
                 Button("Back to sign in") { previewingDemo = false }
             }
             .navigationTitle("Demo settings")
+            .tabBackButton(tabs.canGoBack) { tabs.goBack() }
         }
     }
 }
