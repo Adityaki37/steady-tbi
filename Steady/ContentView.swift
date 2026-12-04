@@ -77,7 +77,7 @@ extension Section where Parent == SectionHeader, Content: View, Footer == EmptyV
 
 /// Keep text legible at scroll edges instead of fading it into system chrome.
 /// Older Xcode versions can still build the app using the opaque bar fallback.
-private struct ReadingScrollSurface: ViewModifier {
+struct ReadingScrollSurface: ViewModifier {
     @ViewBuilder func body(content: Content) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
@@ -326,7 +326,8 @@ extension AnyTransition {
     }
 }
 
-private struct Card<Content: View>: View {
+/// The white rounded card used on both Today screens.
+struct Card<Content: View>: View {
     let content: Content
     init(@ViewBuilder content: () -> Content) { self.content = content() }
     var body: some View { VStack(alignment: .leading, spacing: 12) { content }.frame(maxWidth: .infinity, alignment: .leading).padding(20).background(Palette.surface, in: RoundedRectangle(cornerRadius: 20)) }
