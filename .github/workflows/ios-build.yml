@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: macos-26
     timeout-minutes: 60
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
@@ -83,12 +83,11 @@ jobs:
         run: |
           set -o pipefail
           rm -rf UITests.xcresult
-          xcrun simctl bootstatus "$STEADY_SIMULATOR_UDID" -b
           echo "Using simulator: $STEADY_SIMULATOR_UDID"
           rc=0
           xcodebuild -project Steady.xcodeproj -scheme Steady \
             -destination "platform=iOS Simulator,id=$STEADY_SIMULATOR_UDID" -derivedDataPath DerivedDataUITest \
-            -parallel-testing-enabled NO -resultBundlePath UITests.xcresult -only-testing:SteadyUITests \
+            -resultBundlePath UITests.xcresult -only-testing:SteadyUITests \
             -skip-testing:SteadyUITests/SteadyUITests/testAccessibilityAudit \
             CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= test > uitest.log 2>&1 || rc=$?
           echo "=== UI_TESTS_SUMMARY (full log, filtered) ==="
@@ -115,7 +114,7 @@ jobs:
           rc=0
           xcodebuild -project Steady.xcodeproj -scheme Steady \
             -destination "platform=iOS Simulator,id=$STEADY_SIMULATOR_UDID" -derivedDataPath DerivedDataUITest \
-            -parallel-testing-enabled NO -resultBundlePath A11yAudit.xcresult \
+            -resultBundlePath A11yAudit.xcresult \
             -only-testing:SteadyUITests/SteadyUITests/testAccessibilityAudit \
             CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= test > a11y.log 2>&1 || rc=$?
           echo "=== A11Y_AUDIT_REPORT (full log, filtered) ==="
