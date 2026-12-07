@@ -12,7 +12,15 @@ struct AccountView: View {
     @State private var creating = false
     @State private var profileRole: DemoRole?
     @State private var busy = false
+    @State private var sharedRefreshError = false
+    @State private var sharedLastChecked: Date?
+    @State private var newSharedRecordIDs: Set<UUID> = []
+    @State private var addingCareTeamMember = false
     @State private var ownProfile: SurvivorProfile?
+    @State private var promptState = TodayPromptState()
+    @State private var promptEditor: PromptEditor?
+    @Environment(\.calendar) private var calendar
+    @Environment(\.timeZone) private var timeZone
     @State private var tabs = TabHistory<WorkspaceTab>(.today, home: .today)
     @State private var kind: RecordKind = .symptoms
     @State private var editor = false
@@ -38,6 +46,12 @@ struct AccountView: View {
     @State private var setupRetry = UUID()
     private var hostedDemo: Bool { client.config?.isHostedDemo == true }
     private var accountRole: DemoRole? { client.session?.user.profileRole }
+    private struct PromptEditor: Identifiable {
+        let id: UUID
+        let userID: UUID
+        let circleID: UUID
+    }
+
     private struct ProfileEditor: Identifiable {
         let id: UUID
         let profile: SurvivorProfile?
@@ -47,7 +61,7 @@ struct AccountView: View {
         let role: DemoRole?
         let retry: UUID
     }
-    private enum WorkspaceTab: Hashable { case today, journal, files, circle, control }
+    private enum WorkspaceTab: Hashable { case home, today, journal, files, circle }
 
     var body: some View {
         Group {
@@ -74,6 +88,12 @@ struct AccountView: View {
             }
         }
                 .sheet(isPresented: $editor) { CloudEditor(client: client, kind: kind, existing: nil) }
+                .sheet(item: $promptEditor) { prompt in
+                    CloudEditor(client: client, kind: .symptoms, existing: nil) {
+                        guard client.session?.user.id == prompt.userID, client.circleID == prompt.circleID else { return }
+                        updatePromptState { $0.resolve(prompt.id) }
+                    }
+                }
                 .sheet(item: $editing) { CloudEditor(client: client, kind: RecordKind(rawValue: $0.kind) ?? .notes, existing: $0) }
                 .sheet(item: $preview) { item in
                     FilePreviewView(url: item.url, title: "File preview") { preview = nil }
@@ -108,24 +128,32 @@ struct AccountView: View {
                 }
                 .onChange(of: scenePhase) { _, value in
                     if value != .active { preview = nil; client.clearVisibleData() }
-                    else if client.session != nil { Task { await perform { try await client.loadCircles() } } }
+                    else if client.session != nil { Task { await refreshSharedWorkspace() } }
                 }
                 .onChange(of: client.can(.attachments, .read)) { _, allowed in if !allowed { preview = nil } }
                 .onChange(of: client.circleID) { _, _ in
-                    editing = nil; editor = false; preview = nil; invitationToken = ""; inviteEmail = ""; createdCode = ""
+                    editing = nil; editor = false; promptEditor = nil; preview = nil; invitationToken = ""; inviteEmail = ""; createdCode = ""
+                    addingCareTeamMember = false
+                    codeName = ""; codeDetail = ""; codeDetailOther = ""
+                    newSharedRecordIDs = []
                 }
                 .onChange(of: accountRole, initial: true) { _, role in
                     kind = role?.initialJournalKind ?? .symptoms
+                    resetWorkspaceTabs(for: role)
                 }
                 .onChange(of: push.deviceToken) { _, _ in Task { await registerPushTokenIfPossible() } }
         .id(client.session?.user.id)
-        .onChange(of: client.session?.user.id) { _, userID in
-            editing = nil; editor = false; preview = nil; deleting = nil; importing = false
+        .onChange(of: client.session?.user.id, initial: true) { _, userID in
+            editing = nil; editor = false; promptEditor = nil; preview = nil; deleting = nil; importing = false
+            promptState = userID.map(loadPromptState) ?? TodayPromptState()
             joiningAnotherCircle = false; acceptToken = ""; inviteEmail = ""; invitationToken = ""; createdCode = ""
             inviteRole = .caregiver
             profileRole = nil
             ownProfile = nil
-            tabs.reset(.today)
+            sharedRefreshError = false; sharedLastChecked = nil; newSharedRecordIDs = []
+            addingCareTeamMember = false
+            codeName = ""; codeDetail = ""; codeDetailOther = ""
+            resetWorkspaceTabs(for: accountRole)
             if profileEditor?.id != userID { profileEditor = nil }
             if setupErrorFor != userID { setupErrorFor = nil }
             if userID != nil {
@@ -150,13 +178,13 @@ struct AccountView: View {
         .task {
             if client.session != nil {
                 push.requestAuthorizationAndRegister()
-                await perform { try await client.loadCircles() }
+                await refreshSharedWorkspace()
                 await registerPushTokenIfPossible()
             }
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(15)) } catch { return }
                 if scenePhase == .active, client.session != nil, !busy {
-                    await perform { try await client.loadCircles() }
+                    await refreshSharedWorkspace()
                 }
             }
         }
@@ -167,10 +195,33 @@ struct AccountView: View {
 
     private func workspaceTabs(_ accountRole: DemoRole) -> some View {
         TabView(selection: Binding(get: { tabs.current }, set: { tabs.select($0) })) {
+            if accountRole == .survivor {
+                survivorHome
+                    .tabItem { Label("Home", systemImage: "house") }.tag(WorkspaceTab.home)
+            }
             todayTab(accountRole)
                 .tabItem { Label("Today", systemImage: "sun.max") }.tag(WorkspaceTab.today)
             workspaceTab("Journal") {
-                if client.circleID != nil { recordsSection(journalKind, files: false) } else { noCircleSection }
+                if sharedRefreshError {
+                    Section {
+                        Text("Couldn’t refresh shared information. Try again when you’re connected.")
+                        Button("Retry refresh") { Task { await refreshSharedWorkspace() } }.disabled(busy)
+                    }
+                }
+                if client.circleID != nil { recordsSection(journalKind, files: false) }
+                else if !sharedRefreshError {
+                    if busy && sharedLastChecked == nil {
+                        Section { ProgressView("Loading shared journal") }
+                    } else {
+                        noCircleSection
+                    }
+                }
+                if let sharedLastChecked, !sharedRefreshError {
+                    Section {
+                        Text("Last checked: \(sharedLastChecked.formatted(date: .omitted, time: .shortened))")
+                            .font(.footnote).foregroundStyle(Palette.secondaryText)
+                    }
+                }
             }
                 .tabItem { Label("Journal", systemImage: "book.closed") }.tag(WorkspaceTab.journal)
             workspaceTab("Files") {
@@ -179,10 +230,117 @@ struct AccountView: View {
                 .tabItem { Label("Files", systemImage: "folder") }.tag(WorkspaceTab.files)
             workspaceTab("Care circle") { circleTab(accountRole) }
                 .tabItem { Label("Circle", systemImage: "person.3") }.tag(WorkspaceTab.circle)
-            // Only the survivor controls who sees what.
-            if accountRole == .survivor {
-                workspaceTab("Control") { controlTab }
-                    .tabItem { Label("Control", systemImage: "hand.raised") }.tag(WorkspaceTab.control)
+        }
+    }
+
+    private func resetWorkspaceTabs(for role: DemoRole?) {
+        let landing: WorkspaceTab = role == .survivor ? .home : .today
+        tabs.reset(landing, home: landing)
+    }
+
+    private var survivorHome: some View {
+        NavigationStack {
+            accountMenu(ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(welcomeTitle).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                        Text("Steady is a place to notice how you feel and find support at your own pace.")
+                            .foregroundStyle(Palette.secondaryText)
+                    }
+                    if setupErrorFor == client.session?.user.id, setupErrorFor != nil {
+                        Card {
+                            Text("Couldn’t check your survivor setup.")
+                            Button("Retry setup") { setupErrorFor = nil; setupRetry = UUID() }
+                        }
+                    }
+                    TimelineView(.periodic(from: .now, by: 60)) { context in
+                        homeAction(now: context.date)
+                    }
+                    recoverySummary
+                    Card {
+                        Text("Find support").font(.headline).accessibilityAddTraits(.isHeader)
+                        Button("My Circle") { tabs.select(.circle) }.frame(minHeight: 44)
+                        Button("Survivor profile", action: openSurvivorProfile).frame(minHeight: 44).disabled(busy)
+                    }
+                }
+                .frame(maxWidth: 580)
+                .padding(20)
+                .frame(maxWidth: .infinity)
+            }
+            .modifier(ReadingScrollSurface())
+            .background(Palette.background)
+            .navigationTitle("Home").navigationBarTitleDisplayMode(.inline)
+            .tabBackButton(tabs.canGoBack) { tabs.goBack() }
+            .refreshable { await refreshSharedWorkspace() })
+        }
+    }
+
+    private func homeAction(now: Date) -> some View {
+        Card {
+            Text("One thing for now").font(.headline).accessibilityAddTraits(.isHeader)
+            if !visiblePrompts(now: now).isEmpty {
+                Text("There’s a caregiver prompt ready for you.")
+                Button("See today’s prompt") { tabs.select(.today) }.buttonStyle(PrimaryButtonStyle())
+            } else if client.can(.symptoms, .add) {
+                Text("A short note can help you remember what you noticed.")
+                Button("Log how I feel") { kind = .symptoms; editor = true }
+                    .buttonStyle(PrimaryButtonStyle()).disabled(busy)
+            } else {
+                Text("See your check-ins, reminders and activities for today.")
+                Button("Open Today") { tabs.select(.today) }.buttonStyle(PrimaryButtonStyle())
+            }
+        }
+    }
+
+    private var welcomeTitle: String {
+        let name = ownProfile?.display_name.split(whereSeparator: \.isWhitespace).first
+        return name.map { "Welcome, \($0)" } ?? "Welcome to Steady"
+    }
+
+    private var recoverySummary: some View {
+        let authored = client.records.filter {
+            $0.kind == RecordKind.symptoms.rawValue && $0.author_id == client.session?.user.id
+        }
+        let recent = Array(authored.prefix(3))
+        return Card {
+            Text("Your recovery journal").font(.headline).accessibilityAddTraits(.isHeader)
+            if sharedRefreshError {
+                Text("Your latest entries couldn’t be checked.").foregroundStyle(Palette.secondaryText)
+            } else if busy && sharedLastChecked == nil && recent.isEmpty {
+                ProgressView("Checking for recent entries")
+            } else if recent.isEmpty {
+                Text("There are no recent symptom entries to show. As you add notes, you may start to notice patterns over time.")
+                    .foregroundStyle(Palette.secondaryText)
+            } else {
+                ForEach(recent) { entry in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(entry.title).font(.subheadline.weight(.semibold))
+                        if let date = CloudDate.parse(entry.created_at) {
+                            Text(date.formatted(date: .abbreviated, time: .omitted))
+                                .font(.footnote).foregroundStyle(Palette.secondaryText)
+                        }
+                        if let severity = entry.severity, (1...5).contains(severity) {
+                            Text("Reported intensity: \(severity) of 5")
+                                .font(.footnote).foregroundStyle(Palette.secondaryText)
+                        }
+                    }.accessibilityElement(children: .combine)
+                }
+                Text("These are your own observations. Every day can look a little different.")
+                    .font(.footnote).foregroundStyle(Palette.secondaryText)
+                Button("Open symptom history") { kind = .symptoms; tabs.select(.journal) }.frame(minHeight: 44)
+            }
+        }.privacySensitive()
+    }
+
+    private func openSurvivorProfile() {
+        Task {
+            await perform {
+                guard let id = client.session?.user.id else { return }
+                let profile = try await client.loadSurvivorProfile()
+                guard client.session?.user.id == id else { return }
+                setupErrorFor = nil
+                ownProfile = profile
+                profileEditor = ProfileEditor(id: id, profile: profile)
             }
         }
     }
@@ -192,7 +350,7 @@ struct AccountView: View {
             accountMenu(Form { content() }
                 .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
                 .tabBackButton(tabs.canGoBack) { tabs.goBack() }
-                .refreshable { await perform { try await client.loadCircles() } })
+                .refreshable { await refreshSharedWorkspace() })
         }
     }
 
@@ -233,13 +391,14 @@ struct AccountView: View {
         NavigationStack {
             accountMenu(ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    Text("A little awareness. At your pace.")
+                    Text(role == .survivor ? "Today at your pace" : "A little awareness. At your pace.")
                         .font(.largeTitle.bold())
                         .minimumScaleFactor(0.6)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityAddTraits(.isHeader)
-                    Text("Notice how you feel and leave a useful note for your circle.").foregroundStyle(Palette.secondaryText)
+                    Text(role == .survivor ? "Check-ins, reminders and activities for your day." : "Notice how you feel and leave a useful note for your circle.")
+                        .foregroundStyle(Palette.secondaryText)
                     if let setupErrorFor, setupErrorFor == client.session?.user.id {
                         Card {
                             Text("Couldn’t check your survivor setup. Try again when you’re connected.")
@@ -247,7 +406,13 @@ struct AccountView: View {
                         }
                     }
                     // Prompts go at the top so the survivor notices them when they slide in.
-                    if client.circleID != nil { todayCheckIns }
+                    if client.role == "caregiver" {
+                        todayCheckIns
+                    } else if role == .survivor {
+                        TimelineView(.periodic(from: .now, by: 60)) { context in
+                            survivorPrompts(now: context.date)
+                        }
+                    }
                     roleCard(role)
                     if role == .survivor {
                         Card {
@@ -258,15 +423,14 @@ struct AccountView: View {
                             }.buttonStyle(PrimaryButtonStyle()).accessibilityIdentifier("openFeelingCheckIns")
                         }
                     }
-                    circleCard(role)
+                    if role != .survivor { circleCard(role) }
                     if client.circleID != nil, let profile = client.sharedSurvivorProfile {
                         Card { SharedSurvivorProfileView(profile: profile) }
                     }
-                    Card {
-                        Label("You decide what is shared", systemImage: "hand.raised").font(.headline)
-                        Text("The survivor controls history access and contributions separately. A caregiver can add observations without seeing symptom history.")
-                        if role == .survivor, client.circleID != nil {
-                            Button("Open Control") { tabs.select(.control) }
+                    if role != .survivor {
+                        Card {
+                            Label("You decide what is shared", systemImage: "hand.raised").font(.headline)
+                            Text("The survivor controls history access and contributions separately. A caregiver can add observations without seeing symptom history.")
                         }
                     }
                 }
@@ -276,9 +440,9 @@ struct AccountView: View {
             .modifier(ReadingScrollSurface())
             .background(Palette.background)
             .navigationTitle("Today").navigationBarTitleDisplayMode(.inline)
-            .refreshable { await perform { try await client.loadCircles() } })
+            .tabBackButton(tabs.canGoBack) { tabs.goBack() }
+            .refreshable { await refreshSharedWorkspace() })
         }
-        .tabItem { Label("Today", systemImage: "sun.max") }.tag(WorkspaceTab.today)
     }
 
     private func roleCard(_ role: DemoRole) -> some View {
@@ -296,18 +460,7 @@ struct AccountView: View {
                             .id(userID)
                     }
                 }
-                Button("Survivor profile") {
-                    Task {
-                        await perform {
-                            guard let id = client.session?.user.id else { return }
-                            let profile = try await client.loadSurvivorProfile()
-                            guard client.session?.user.id == id else { return }
-                            setupErrorFor = nil
-                            ownProfile = profile
-                            profileEditor = ProfileEditor(id: id, profile: profile)
-                        }
-                    }
-                }.disabled(busy)
+
                 if let day = ownProfile?.injury_date.flatMap({ SurvivorProfile.dateFormat.date(from: $0) }) {
                     Text("Injury date: \(day.formatted(date: .long, time: .omitted))")
                         .foregroundStyle(Palette.secondaryText)
@@ -331,7 +484,7 @@ struct AccountView: View {
                     Label {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(kind.sentTitle).font(.subheadline.weight(.semibold))
-                            Text("Waiting for your survivor · \(checkIn.sentAt?.formatted(.relative(presentation: .named)) ?? "")")
+                            Text(checkIn.sentAt.map { "Sent \($0.formatted(.relative(presentation: .named)))" } ?? "Sent")
                                 .font(.caption).foregroundStyle(Palette.secondaryText)
                         }
                     } icon: { Image(systemName: kind.symbol).foregroundStyle(kind.tint) }
@@ -339,15 +492,59 @@ struct AccountView: View {
                     .accessibilityIdentifier("sentCheckIn")
                 }
             }
-        } else if client.role == "survivor" {
-            ForEach(client.checkIns) { checkIn in
-                CheckInArrivalCard(kind: CheckInKind(category: checkIn.category), message: checkIn.body,
-                                   sentAt: checkIn.sentAt, busy: busy) {
-                    Task { await perform { try await client.dismissCheckIn(checkIn.id) } }
-                }
-                .transition(.checkInArrival(reduceMotion: reduceMotion))
+        }
+    }
+
+    private func visiblePrompts(now: Date) -> [CloudCheckIn] {
+        guard client.role == "survivor" else { return [] }
+        var localCalendar = calendar
+        localCalendar.timeZone = timeZone
+        return promptState.visible(client.checkIns, now: now, calendar: localCalendar)
+    }
+
+    @ViewBuilder private func survivorPrompts(now: Date) -> some View {
+        let prompts = visiblePrompts(now: now)
+        if prompts.isEmpty {
+            Card {
+                Text("Caregiver prompts").font(.headline).accessibilityAddTraits(.isHeader)
+                Text(sharedRefreshError ? "Couldn’t check for new prompts." : "No caregiver prompts for today.")
+                    .foregroundStyle(Palette.secondaryText)
             }
         }
+        ForEach(prompts) { prompt in
+            let type = CheckInKind(category: prompt.category)
+            CheckInArrivalCard(kind: type, message: prompt.body, sentAt: prompt.sentAt, busy: busy,
+                               primaryAction: type == .takeBreak || client.can(.symptoms, .add) ? {
+                                   if type == .takeBreak {
+                                       updatePromptState { $0.resolve(prompt.id) }
+                                   } else if let user = client.session?.user.id, let circle = client.circleID {
+                                       promptEditor = PromptEditor(id: prompt.id, userID: user, circleID: circle)
+                                   }
+                               } : nil,
+                               snoozeMinutes: Int(TodayPromptState.breakSnooze / 60),
+                               snoozeAction: type == .takeBreak ? {
+                                   updatePromptState { $0.snooze(prompt.id, now: .now) }
+                               } : nil,
+                               onDismiss: { updatePromptState { $0.resolve(prompt.id) } })
+                .privacySensitive()
+                .transition(.checkInArrival(reduceMotion: reduceMotion))
+        }
+    }
+
+    private func promptStateKey(_ user: UUID) -> String { "steady.todayPrompts.\(user.uuidString)" }
+
+    private func loadPromptState(_ user: UUID) -> TodayPromptState {
+        guard let data = UserDefaults.standard.data(forKey: promptStateKey(user)) else { return TodayPromptState() }
+        return (try? JSONDecoder().decode(TodayPromptState.self, from: data)) ?? TodayPromptState()
+    }
+
+    private func updatePromptState(_ update: (inout TodayPromptState) -> Void) {
+        guard let user = client.session?.user.id else { return }
+        var next = promptState
+        update(&next)
+        guard let data = try? JSONEncoder().encode(next) else { return }
+        UserDefaults.standard.set(data, forKey: promptStateKey(user))
+        promptState = next
     }
 
     private func circleCard(_ role: DemoRole) -> some View {
@@ -395,8 +592,11 @@ struct AccountView: View {
     }
 
     @ViewBuilder private func circleTab(_ accountRole: DemoRole) -> some View {
+        if accountRole == .survivor {
+            Section { circleCard(accountRole) }
+        }
         if client.circleID == nil {
-            noCircleSection
+            if accountRole != .survivor { noCircleSection }
         } else {
             Section(secondary: "Who is in this circle") {
                 if client.roster.isEmpty {
@@ -406,14 +606,26 @@ struct AccountView: View {
             }.accessibilityIdentifier("circleRoster")
             if accountRole == .survivor, client.role == "survivor" {
                 careTeamSection
+                Section {
+                    NavigationLink("Sharing and access") {
+                        Form { controlTab }
+                            .navigationTitle("Control").navigationBarTitleDisplayMode(.inline)
+                            .refreshable { await refreshSharedWorkspace() }
+                    }
+                }
             }
         }
     }
 
     private var noCircleSection: some View {
         Section {
-            Text("Join or create a circle on the Today tab first.").foregroundStyle(Palette.secondaryText)
-            Button("Go to Today") { tabs.select(.today) }
+            if accountRole == .survivor {
+                Text("Create or select a circle to see shared information.").foregroundStyle(Palette.secondaryText)
+                Button("Go to My Circle") { tabs.select(.circle) }
+            } else {
+                Text("Join a circle on the Today tab first.").foregroundStyle(Palette.secondaryText)
+                Button("Go to Today") { tabs.select(.today) }
+            }
         }
     }
 
@@ -535,9 +747,12 @@ struct AccountView: View {
                 ForEach(entries) { record in
                     VStack(alignment: .leading, spacing: 10) {
                         Text(record.title).font(.headline)
+                        if !files && newSharedRecordIDs.contains(record.id) {
+                            Text("Newly available").font(.caption).foregroundStyle(Palette.secondaryText)
+                        }
                         if let severity = record.severity { Text("Self-reported intensity \(severity) of 5").font(.subheadline) }
                         Text(record.body)
-                        Text(record.created_at).font(.caption).foregroundStyle(Palette.secondaryText)
+                        Text(Self.shortDate(record.created_at)).font(.caption).foregroundStyle(Palette.secondaryText)
                         if record.file_path != nil {
                             Button("Preview file") { Task { await perform { preview = FilePreview(url: try await client.preview(record)) } } }.disabled(busy)
                         }
@@ -559,67 +774,81 @@ struct AccountView: View {
         }
     }
     private var accessSection: some View {
-        Section(secondary: "What each role can access") {
-            Text("These permissions apply to everyone with that role in this circle. Review them before sharing an invitation. Editing or deleting also requires read access.").font(.footnote)
-            ForEach(client.grants) { grant in
-                DisclosureGroup("\(grant.role.capitalized) · \(RecordKind(rawValue: grant.kind)?.title ?? grant.kind)") {
-                    ForEach(DemoAction.allCases) { action in
-                        Toggle(action.rawValue.capitalized, isOn: Binding(get: { grant[action] }, set: { value in Task { await perform { try await client.setGrant(grant, action: action, value: value) } } }))
-                            .disabled(busy).accessibilityLabel("\(grant.role) \(action.rawValue) \(grant.kind)")
+        let grouped = Dictionary(grouping: client.grants, by: \.role)
+        let roles = grouped.keys.sorted(by: >)
+        return Section(secondary: "What each role can access") {
+            Text("Each setting applies to everyone with that role. Editing and deleting also require read access.")
+                .font(.footnote).foregroundStyle(Palette.secondaryText)
+            ForEach(roles, id: \.self) { role in
+                DisclosureGroup(role.capitalized) {
+                    ForEach(grouped[role] ?? []) { grant in
+                        DisclosureGroup(RecordKind(rawValue: grant.kind)?.title ?? grant.kind) {
+                            ForEach(DemoAction.allCases) { action in
+                                Toggle(action.rawValue.capitalized, isOn: Binding(
+                                    get: { grant[action] },
+                                    set: { value in
+                                        Task { await perform { try await client.setGrant(grant, action: action, value: value) } }
+                                    }
+                                ))
+                                .disabled(busy)
+                                .accessibilityLabel("\(grant.role) \(action.rawValue) \(grant.kind)")
+                            }
+                        }
                     }
                 }
             }
         }
     }
+
     private var careTeamSection: some View {
         Section {
-            Picker("They are my", selection: $codeRole) {
-                ForEach(DemoRole.allCases.filter { $0 != .survivor }) { Text($0.title).tag($0) }
-            }.accessibilityIdentifier("careTeamRole")
-            TextField(codeRole == .caregiver ? "Their name" : "Their name, e.g. Dr. Lee", text: $codeName)
-                .textInputAutocapitalization(.words).accessibilityIdentifier("careTeamName")
-            Picker(CareTeamDetail.label(for: codeRole), selection: $codeDetail) {
-                Text("Choose one").tag("")
-                ForEach(CareTeamDetail.options(for: codeRole), id: \.self) { Text($0).tag($0) }
-            }.accessibilityIdentifier("careTeamDetail")
-            if codeDetail == CareTeamDetail.other {
-                TextField(codeRole == .caregiver ? "Relationship" : "Kind of doctor", text: $codeDetailOther)
-                    .accessibilityIdentifier("careTeamDetailOther")
-            }
-            Button("Create code") {
-                Task {
-                    await perform {
-                        createdCode = try await client.createInviteCode(role: codeRole.rawValue, name: codeName.trimmingCharacters(in: .whitespacesAndNewlines),
-                                                                         details: careTeamDetailText)
-                        createdCodeFor = "\(codeName.trimmingCharacters(in: .whitespacesAndNewlines)) · \(careTeamDetailText.isEmpty ? codeRole.title : careTeamDetailText)"
-                        createdCodeRole = codeRole
-                        codeName = ""; codeDetail = ""; codeDetailOther = ""
-                        try await client.refresh()
+            DisclosureGroup("Add to your care team", isExpanded: $addingCareTeamMember) {
+                Picker("They are my", selection: $codeRole) {
+                    ForEach(DemoRole.allCases.filter { $0 != .survivor }) { Text($0.title).tag($0) }
+                }.accessibilityIdentifier("careTeamRole")
+                TextField(codeRole == .caregiver ? "Their name" : "Their name, e.g. Dr. Lee", text: $codeName)
+                    .textInputAutocapitalization(.words).accessibilityIdentifier("careTeamName")
+                Picker(CareTeamDetail.label(for: codeRole), selection: $codeDetail) {
+                    Text("Choose one").tag("")
+                    ForEach(CareTeamDetail.options(for: codeRole), id: \.self) { Text($0).tag($0) }
+                }.accessibilityIdentifier("careTeamDetail")
+                if codeDetail == CareTeamDetail.other {
+                    TextField(codeRole == .caregiver ? "Relationship" : "Kind of doctor", text: $codeDetailOther)
+                        .accessibilityIdentifier("careTeamDetailOther")
+                }
+                Button("Create code") {
+                    Task {
+                        await perform {
+                            createdCode = try await client.createInviteCode(role: codeRole.rawValue, name: codeName.trimmingCharacters(in: .whitespacesAndNewlines),
+                                                                             details: careTeamDetailText)
+                            createdCodeFor = "\(codeName.trimmingCharacters(in: .whitespacesAndNewlines)) · \(careTeamDetailText.isEmpty ? codeRole.title : careTeamDetailText)"
+                            createdCodeRole = codeRole
+                            codeName = ""; codeDetail = ""; codeDetailOther = ""
+                            try await client.refresh()
+                        }
+                    }
+                }.disabled(busy || codeName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || careTeamDetailText.count > 80)
+                    .accessibilityIdentifier("createCareTeamCode")
+                if !createdCode.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Code for \(createdCodeFor)").font(.subheadline)
+                        Text(createdCode).font(.system(.largeTitle, design: .monospaced).weight(.bold))
+                            .textSelection(.enabled).privacySensitive().accessibilityIdentifier("careTeamCode")
+                        Text("They sign in as a \(createdCodeRole.title.lowercased()), tap Join a circle, and enter this code. It works once and ends in 3 days.")
+                            .font(.footnote).foregroundStyle(Palette.secondaryText)
+                        ShareLink("Share code", item: "Join my Steady care team with this code: \(createdCode)")
+                    }.padding(.vertical, 4)
+                }
+                ForEach(client.invitations.filter { $0.is_code == true && $0.revoked_at == nil && $0.accepted_at == nil }) { invitation in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("\(invitation.recipient_name ?? "Someone") · \(invitation.recipient_details ?? invitation.role.capitalized)").font(.subheadline)
+                        Text("Waiting to join as \(invitation.role) · ends \(Self.shortDate(invitation.expires_at))").font(.caption).foregroundStyle(Palette.secondaryText)
+                        Button("Cancel code", role: .destructive) { Task { await perform { try await client.revoke(invitation.id) } } }.disabled(busy)
                     }
                 }
-            }.disabled(busy || codeName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || careTeamDetailText.count > 80)
-                .accessibilityIdentifier("createCareTeamCode")
-            if !createdCode.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Code for \(createdCodeFor)").font(.subheadline)
-                    Text(createdCode).font(.system(.largeTitle, design: .monospaced).weight(.bold))
-                        .textSelection(.enabled).privacySensitive().accessibilityIdentifier("careTeamCode")
-                    Text("They sign in as a \(createdCodeRole.title.lowercased()), tap Join a circle, and enter this code. It works once and ends in 3 days.")
-                        .font(.footnote).foregroundStyle(Palette.secondaryText)
-                    ShareLink("Share code", item: "Join my Steady care team with this code: \(createdCode)")
-                }.padding(.vertical, 4)
+                Text("Share the code only with the intended person. You can remove someone later in Sharing and access.")
+                    .font(.footnote).foregroundStyle(Palette.secondaryText)
             }
-            ForEach(client.invitations.filter { $0.is_code == true && $0.revoked_at == nil && $0.accepted_at == nil }) { invitation in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("\(invitation.recipient_name ?? "Someone") · \(invitation.recipient_details ?? invitation.role.capitalized)").font(.subheadline)
-                    Text("Waiting to join as \(invitation.role) · ends \(Self.shortDate(invitation.expires_at))").font(.caption).foregroundStyle(Palette.secondaryText)
-                    Button("Cancel code", role: .destructive) { Task { await perform { try await client.revoke(invitation.id) } } }.disabled(busy)
-                }
-            }
-        } header: {
-            Text("Add to your care team")
-        } footer: {
-            Text("Anyone with the code can use it, so share it only with that person. You can remove anyone later under People with access.")
         }
         .onChange(of: codeRole) { _, _ in codeDetail = ""; codeDetailOther = "" }
     }
@@ -707,6 +936,31 @@ struct AccountView: View {
         catch let error as URLError where error.code == .cancelled { return false }
         catch { client.message = error.localizedDescription; return false }
     }
+    private func refreshSharedWorkspace() async {
+        guard !busy, let userID = client.session?.user.id else { return }
+        let circle = client.circleID
+        let previous = Set(client.records.map(\.id))
+        let comparing = circle != nil && sharedLastChecked != nil && !sharedRefreshError && client.role != nil
+        busy = true
+        defer { busy = false }
+        do {
+            try await client.loadCircles()
+            guard client.session?.user.id == userID else { return }
+            let latest = Set(client.records.map(\.id))
+            newSharedRecordIDs.formIntersection(latest)
+            if comparing && client.circleID == circle {
+                newSharedRecordIDs.formUnion(latest.subtracting(previous))
+            }
+            sharedRefreshError = false
+            sharedLastChecked = .now
+        } catch is CancellationError {
+        } catch let error as URLError where error.code == .cancelled {
+        } catch {
+            guard client.session?.user.id == userID else { return }
+            sharedRefreshError = true
+        }
+    }
+
     private func perform(_ operation: () async throws -> Void) async {
         guard !busy else { return }; busy = true; defer { busy = false }
         do { try await operation() }
@@ -747,13 +1001,14 @@ struct CloudEditor: View {
     @Environment(\.dismiss) private var dismiss
     let kind: RecordKind
     let existing: CloudRecord?
+    var onSaved: () -> Void
     @State private var title: String
     @State private var note: String
     @State private var severity: Int
     @State private var saving = false
     @State private var error: String?
-    init(client: CloudClient, kind: RecordKind, existing: CloudRecord?) {
-        self.client = client; self.kind = kind; self.existing = existing
+    init(client: CloudClient, kind: RecordKind, existing: CloudRecord?, onSaved: @escaping () -> Void = {}) {
+        self.client = client; self.kind = kind; self.existing = existing; self.onSaved = onSaved
         _title = State(initialValue: existing?.title ?? ""); _note = State(initialValue: existing?.body ?? "")
         _severity = State(initialValue: existing?.severity ?? 2)
     }
@@ -772,8 +1027,15 @@ struct CloudEditor: View {
                             saving = true
                             Task {
                                 defer { saving = false }
-                                do { try await client.save(kind: kind, existing: existing, title: title, body: note, severity: kind == .symptoms ? severity : nil); dismiss() }
-                                catch { self.error = error.localizedDescription }
+                                do {
+                                    try await client.save(kind: kind, existing: existing, title: title, body: note, severity: kind == .symptoms ? severity : nil)
+                                    onSaved()
+                                    dismiss()
+                                } catch is CancellationError {
+                                    dismiss()
+                                } catch {
+                                    self.error = error.localizedDescription
+                                }
                             }
                         }.disabled(saving || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || title.count > 100 || note.count > 3000)
                     }

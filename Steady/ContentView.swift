@@ -98,12 +98,26 @@ struct ReadingScrollSurface: ViewModifier {
 /// The selected tab plus the home tab, the first screen after signing in. Back always goes home.
 struct TabHistory<Tab: Hashable> {
     private(set) var current: Tab
-    let home: Tab
+    private var previous: [Tab] = []
+    private var home: Tab
+
     init(_ start: Tab, home: Tab) { current = start; self.home = home }
-    var canGoBack: Bool { current != home }
-    mutating func select(_ tab: Tab) { current = tab }
-    mutating func goBack() { current = home }
-    mutating func reset(_ tab: Tab) { current = tab }
+    var canGoBack: Bool { !previous.isEmpty || current != home }
+
+    mutating func select(_ tab: Tab) {
+        guard tab != current else { return }
+        previous.append(current)
+        if previous.count > 20 { previous.removeFirst() }
+        current = tab
+    }
+
+    mutating func goBack() { current = previous.popLast() ?? home }
+
+    mutating func reset(_ tab: Tab, home: Tab? = nil) {
+        current = tab
+        if let home { self.home = home }
+        previous.removeAll()
+    }
 }
 
 extension View {
@@ -118,7 +132,7 @@ extension View {
                             Text("Back")
                         }
                     }
-                    .accessibilityLabel("Back to home")
+                    .accessibilityLabel("Back")
                     .accessibilityIdentifier("tabBack")
                 }
             }
@@ -193,7 +207,7 @@ struct ContentView: View {
                     ForEach(DemoRole.allCases) { role in
                         Button("Preview \(role.title)") {
                             store.role = role
-                            tabs.select(.today)
+                            tabs.reset(.today)
                         }
                     }
                 }
@@ -286,14 +300,18 @@ struct CheckInArrivalCard: View {
     let message: String
     var sentAt: Date? = nil
     var busy = false
+    var primaryAction: (() -> Void)? = nil
+    var snoozeMinutes = 15
+    var snoozeAction: (() -> Void)? = nil
     let onDismiss: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var appeared = false
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
                 Image(systemName: kind.symbol)
                     .font(.title2).foregroundStyle(kind.tint)
-                    .symbolEffect(.bounce, options: .repeat(2), value: appeared)
+                    .symbolEffect(.bounce, options: .repeat(2), value: appeared && !reduceMotion)
                     .accessibilityHidden(true)
                 Text(kind.arrivalTitle).font(.headline)
             }
@@ -302,8 +320,21 @@ struct CheckInArrivalCard: View {
                 Text("From your caregiver · \(sentAt.formatted(.relative(presentation: .named)))")
                     .font(.caption).foregroundStyle(Palette.secondaryText)
             }
-            Button(kind.dismissTitle, action: onDismiss)
+            if let primaryAction {
+                Button(kind == .takeBreak ? "Take a break" : "Check in now", action: primaryAction)
+                    .buttonStyle(PrimaryButtonStyle()).disabled(busy)
+                    .accessibilityIdentifier("respondToCheckIn")
+            }
+            if let snoozeAction {
+                Button("Remind me in \(snoozeMinutes) minutes", action: snoozeAction)
+                    .frame(minHeight: 44).disabled(busy)
+                    .accessibilityIdentifier("snoozeCheckIn")
+                Text("This reminder returns here when Steady is open.")
+                    .font(.footnote).foregroundStyle(Palette.secondaryText)
+            }
+            Button(primaryAction == nil && snoozeAction == nil ? kind.dismissTitle : "Dismiss", action: onDismiss)
                 .buttonStyle(.bordered).tint(kind.tint).disabled(busy)
+                .frame(minHeight: 44)
                 .accessibilityIdentifier("dismissCheckIn")
         }
         .padding(20)

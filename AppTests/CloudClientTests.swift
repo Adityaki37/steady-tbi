@@ -86,6 +86,28 @@ final class CloudClientTests: XCTestCase {
         XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "UIDesignRequiresCompatibility") as? Bool, true)
     }
 
+    func testTodayPromptStateSurvivesRelaunchAndUsesLocalDay() throws {
+        let previous = CloudCheckIn(id: UUID(), body: "Previous day", created_at: "2026-12-02T04:58:00Z")
+        let current = CloudCheckIn(id: UUID(), body: "Current day", created_at: "2026-12-02T05:00:00Z")
+        let future = CloudCheckIn(id: UUID(), body: "Future", created_at: "2026-12-02T07:00:00Z")
+        let now = try XCTUnwrap(CloudDate.parse("2026-12-02T05:01:00Z"))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: -5 * 3600))
+        var state = TodayPromptState()
+
+        XCTAssertEqual(state.visible([previous, current, current, future], now: now, calendar: calendar).map(\.id), [current.id])
+
+        let justBeforeMidnight = try XCTUnwrap(previous.sentAt)
+        state.snooze(previous.id, now: justBeforeMidnight)
+        state.resolve(current.id)
+        let reopened = try JSONDecoder().decode(TodayPromptState.self, from: JSONEncoder().encode(state))
+        let due = justBeforeMidnight.addingTimeInterval(TodayPromptState.breakSnooze)
+        XCTAssertTrue(reopened.visible([previous, current], now: due.addingTimeInterval(-1), calendar: calendar).isEmpty)
+        XCTAssertEqual(reopened.visible([previous, current, previous], now: due, calendar: calendar).map(\.id), [previous.id])
+        let tomorrow = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: due))
+        XCTAssertTrue(reopened.visible([previous, current], now: tomorrow, calendar: calendar).isEmpty)
+    }
+
     @MainActor func testCaregiverCheckInSavesNoticeAndSurvivesStoreReopen() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
