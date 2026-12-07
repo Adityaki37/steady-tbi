@@ -68,7 +68,7 @@ struct CloudPermission: Codable, Identifiable {
         switch action { case .read: return can_read; case .add: return can_add; case .edit: return can_read && can_edit; case .delete: return can_read && can_delete }
     }
 }
-struct CloudRecord: Codable, Identifiable {
+struct CloudRecord: Codable, Identifiable, Equatable {
     let id: UUID; let circle_id: UUID; let kind: String; let author_id: UUID
     let title: String; let body: String; let severity: Int?; let file_path: String?; let file_name: String?
     let created_at: String; let updated_at: String
@@ -78,6 +78,34 @@ struct CloudCheckIn: Codable, Identifiable, Equatable {
     /// "general" or "symptom_break". Optional so older rows and test fixtures still decode.
     var category: String? = nil
     var sentAt: Date? { CloudDate.parse(created_at) }
+}
+
+/// Local presentation state only. Keep the original check-in on the server.
+struct TodayPromptState: Codable {
+    private enum Disposition: Codable {
+        case resolved
+        case snoozed(until: Date)
+    }
+
+    static let breakSnooze: TimeInterval = 15 * 60
+    private var dispositions: [UUID: Disposition] = [:]
+
+    mutating func resolve(_ id: UUID) { dispositions[id] = .resolved }
+    mutating func snooze(_ id: UUID, now: Date) {
+        dispositions[id] = .snoozed(until: now.addingTimeInterval(Self.breakSnooze))
+    }
+
+    func visible(_ prompts: [CloudCheckIn], now: Date, calendar: Calendar) -> [CloudCheckIn] {
+        var seen = Set<UUID>()
+        return prompts.filter { prompt in
+            guard seen.insert(prompt.id).inserted, let sent = prompt.sentAt, sent <= now else { return false }
+            switch dispositions[prompt.id] {
+            case .some(.resolved): return false
+            case .some(.snoozed(let due)): return due <= now && calendar.isDate(due, inSameDayAs: now)
+            case .none: return calendar.isDate(sent, inSameDayAs: now)
+            }
+        }
+    }
 }
 
 /// PostgREST timestamps look like 2026-12-01T23:16:00.123456+00:00 (up to 6 fraction digits).
@@ -473,7 +501,10 @@ private enum SessionKeychain {
             catch { newRoster = [] }
             guard expected == generation, circleID == id else { return }
             roster = newRoster
-            role = assigned; permissions = newPermissions; records = newRecords; checkIns = newCheckIns
+            role = assigned; permissions = newPermissions; checkIns = newCheckIns
+            var seen = Set<UUID>()
+            let uniqueRecords = newRecords.filter { seen.insert($0.id).inserted }
+            if records != uniqueRecords { records = uniqueRecords }
             sharedSurvivorProfile = newSharedProfile
             if assigned != "survivor" { grants = []; members = []; invitations = [] }
             if assigned == "survivor" {
@@ -550,6 +581,7 @@ private enum SessionKeychain {
     }
     func save(kind: RecordKind, existing: CloudRecord?, title: String, body: String, severity: Int?) async throws {
         guard let id = circleID, let session else { throw DemoError.missing }
+        let expected = sessionEpoch
         var values: [String: Any] = ["title": title, "body": body, "severity": severity.map { $0 as Any } ?? NSNull()]
         if let existing {
             let result = try await request("rest/v1/records?id=eq.\(existing.id.uuidString)&circle_id=eq.\(id.uuidString)", method: "PATCH", body: values, representation: true)
@@ -559,7 +591,16 @@ private enum SessionKeychain {
             // Minimal response is essential for add-without-read: RETURNING would require SELECT.
             _ = try await request("rest/v1/records", method: "POST", body: values)
         }
-        try await refresh()
+        guard sessionEpoch == expected else { throw CancellationError() }
+        // The write has succeeded; a failed refresh must not invite a duplicate save.
+        do { try await refresh() }
+        catch is CancellationError { }
+        catch {
+            if sessionEpoch == expected && circleID == id {
+                message = "Entry saved. Shared information couldn’t be refreshed."
+            }
+        }
+        guard sessionEpoch == expected else { throw CancellationError() }
     }
     func delete(_ record: CloudRecord) async throws {
         if let path = record.file_path {
@@ -574,7 +615,6 @@ private enum SessionKeychain {
         _ = try await request("rest/v1/check_ins", method: "POST", body: ["circle_id": id.uuidString, "sender_id": session.user.id.uuidString, "category": "general", "body": "Your caregiver is thinking of you. How are you doing? You can log how you feel or take a quiet break."])
         try await refresh() // The send button animates success; no alert.
     }
-    func dismissCheckIn(_ id: UUID) async throws { _ = try await request("rest/v1/check_ins?id=eq.\(id.uuidString)", method: "DELETE"); try await refresh() }
     // Upsert the APNs device token for this signed-in user. The device_tokens table
     // (FEAT-002) is own-rows-only under RLS, so a user can only register their own
     // token. merge-duplicates keeps repeated launches from erroring on the primary key.

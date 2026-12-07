@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 enum SymptomCategory: String, Codable, CaseIterable, Identifiable {
     case physical, movement, balance, tremor, cognitive, sensory, other
@@ -41,6 +40,7 @@ struct SurvivorProfile: Decodable, Equatable {
         format.locale = Locale(identifier: "en_US_POSIX")
         format.calendar = Calendar(identifier: .gregorian)
         format.dateFormat = "yyyy-MM-dd"
+        format.isLenient = false
         return format
     }
 }
@@ -129,7 +129,11 @@ struct SurvivorProfileView: View {
                     } else {
                         Button(step == .details ? "Continue to symptoms" : "Continue to symptom order") {
                             advance()
-                        }.disabled(step == .details && !canContinueFromDetails)
+                        }.disabled(saving || (step == .details && !canContinueFromDetails))
+                        if step == .details && !isNew {
+                            Button(saving ? "Saving…" : "Save profile", action: saveProfile)
+                                .disabled(saving || !canContinueFromDetails)
+                        }
                     }
                 }
             }
@@ -150,7 +154,9 @@ struct SurvivorProfileView: View {
                     }
                 }
             }
-        }.interactiveDismissDisabled(saving)
+        }
+        .sheet(isPresented: $showingInjuryDate) { injuryDateSheet }
+        .interactiveDismissDisabled(saving)
     }
 
     private var name: String { draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -191,70 +197,59 @@ struct SurvivorProfileView: View {
         let dateLabel = selectedDate?.formatted(displayFormat) ?? "Select date"
 
         return Button {
-            pendingInjuryDate = selectedDate ?? .now
+            pendingInjuryDate = min(selectedDate ?? .now, .now)
             showingInjuryDate = true
         } label: {
             HStack {
                 Text("Injury date")
                 Spacer()
-                Text(dateLabel)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
-                    .background(.quaternary, in: Capsule())
+                Text(dateLabel).foregroundStyle(Palette.secondaryText)
             }
+            .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Injury date")
         .accessibilityValue(dateLabel)
-        .background {
-            InjuryDatePopover(isPresented: $showingInjuryDate) {
-                ViewThatFits(in: .vertical) {
-                    injuryDateCalendar.fixedSize(horizontal: false, vertical: true)
-                    ScrollView { injuryDateCalendar }
-                }
-                .environment(\.timeZone, timeZone)
-            }
-        }
+        .accessibilityIdentifier("editInjuryDate")
     }
 
-    private var injuryDateCalendar: some View {
-        VStack {
-            // Tapping a day saves it right away, so closing the calendar by tapping outside keeps it.
-            DatePicker("Injury date", selection: Binding(
-                get: { pendingInjuryDate },
-                set: { day in
-                    pendingInjuryDate = day
-                    useInjuryDate(day)
-                }
-            ), in: ...Date.now, displayedComponents: .date)
-                .datePickerStyle(.graphical)
-                .labelsHidden()
-                .accessibilityIdentifier("injuryDateCalendar")
-            HStack {
-                if draft.injury_date != nil {
-                    Button("Clear date") {
-                        draft.injury_date = nil
+    private var injuryDateSheet: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    DatePicker("Injury date", selection: $pendingInjuryDate, in: ...Date.now, displayedComponents: .date)
+                        .datePickerStyle(.graphical)
+                        .accessibilityIdentifier("injuryDateCalendar")
+                    Button("Use date") {
+                        let format = SurvivorProfile.dateFormat
+                        format.timeZone = timeZone
+                        draft.injury_date = format.string(from: pendingInjuryDate)
                         showingInjuryDate = false
+                        if isNew && canContinueFromDetails { advance() }
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(PrimaryButtonStyle())
+                    .accessibilityIdentifier("useInjuryDate")
+                    if draft.injury_date != nil {
+                        Button("Clear date") {
+                            draft.injury_date = nil
+                            showingInjuryDate = false
+                        }.frame(minHeight: 44)
+                    }
                 }
-                Spacer()
-                Button("Use date") {
-                    useInjuryDate(pendingInjuryDate)
-                    showingInjuryDate = false
+                .frame(maxWidth: 480)
+                .frame(maxWidth: .infinity)
+                .padding()
+            }
+            .navigationTitle("Injury date")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { showingInjuryDate = false }
                 }
-                .buttonStyle(.borderedProminent)
-                .accessibilityIdentifier("useInjuryDate")
             }
         }
-        .padding()
-    }
-
-    private func useInjuryDate(_ day: Date) {
-        let format = SurvivorProfile.dateFormat
-        format.timeZone = timeZone
-        draft.injury_date = format.string(from: day)
+        .environment(\.timeZone, timeZone)
     }
 
     private var symptoms: some View {
@@ -367,6 +362,7 @@ struct SurvivorProfileView: View {
     }
 
     private func saveProfile() {
+        guard !saving, canContinueFromDetails else { return }
         draft.display_name = name
         draft.injury_description = draft.injury_description.trimmingCharacters(in: .whitespacesAndNewlines)
         draft.injury_notes = draft.injury_notes.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -380,73 +376,6 @@ struct SurvivorProfileView: View {
             } catch {
                 self.error = error.localizedDescription
             }
-        }
-    }
-}
-
-private struct InjuryDatePopover<Content: View>: UIViewControllerRepresentable {
-    @Binding var isPresented: Bool
-    @ViewBuilder var content: () -> Content
-
-    func makeUIViewController(context: Context) -> UIViewController {
-        UIViewController()
-    }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator()
-    }
-
-    func updateUIViewController(_ anchor: UIViewController, context: Context) {
-        let coordinator = context.coordinator
-        coordinator.isPresented = $isPresented
-        let rootView = content()
-
-        // Present after SwiftUI lays out the anchor and finishes updating the form.
-        DispatchQueue.main.async {
-            guard let window = anchor.viewIfLoaded?.window else { return }
-            guard coordinator.isPresented?.wrappedValue == true else {
-                coordinator.popover?.dismiss(animated: true)
-                coordinator.popover = nil
-                return
-            }
-            if let popover = coordinator.popover {
-                popover.rootView = rootView
-                return
-            }
-
-            let popover = UIHostingController(rootView: rootView)
-            popover.modalPresentationStyle = .popover
-            let anchorFrame = anchor.view.convert(anchor.view.bounds, to: window)
-            let safeFrame = window.bounds.inset(by: window.safeAreaInsets)
-            let availableHeight = max(1, safeFrame.maxY - anchorFrame.maxY - 24)
-            let width = min(320, safeFrame.width - 24)
-            let fittingSize = popover.sizeThatFits(in: CGSize(width: width, height: 1000))
-            popover.preferredContentSize = CGSize(width: width, height: min(fittingSize.height, availableHeight))
-
-            guard let presentation = popover.popoverPresentationController else { return }
-            presentation.sourceView = anchor.view
-            presentation.sourceRect = anchor.view.bounds
-            presentation.permittedArrowDirections = .up
-            presentation.delegate = coordinator
-            coordinator.popover = popover
-            anchor.present(popover, animated: true)
-        }
-    }
-
-    final class Coordinator: NSObject, UIPopoverPresentationControllerDelegate {
-        var isPresented: Binding<Bool>?
-        weak var popover: UIHostingController<Content>?
-
-        func adaptivePresentationStyle(
-            for controller: UIPresentationController,
-            traitCollection: UITraitCollection
-        ) -> UIModalPresentationStyle {
-            .none
-        }
-
-        func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-            popover = nil
-            isPresented?.wrappedValue = false
         }
     }
 }
