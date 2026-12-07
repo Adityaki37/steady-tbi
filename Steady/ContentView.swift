@@ -127,10 +127,10 @@ extension View {
             if show {
                 ToolbarItem(placement: .topBarLeading) {
                     Button(action: action) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "chevron.left").fontWeight(.semibold)
-                            Text("Back")
-                        }
+                        Image(systemName: "chevron.backward")
+                            .font(.body.weight(.semibold))
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .accessibilityLabel("Back")
                     .accessibilityIdentifier("tabBack")
