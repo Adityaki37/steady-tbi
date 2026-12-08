@@ -49,7 +49,7 @@ sh scripts/deploy-backend.sh plan
 sh scripts/deploy-backend.sh apply
 ```
 
-The first command previews pending migrations. The second previews again, applies pending migrations to the exact shared project, deploys only `demo-signup`, and lists migration status. It never resets the database, loads seeds, pushes project configuration, or deploys the unfinished APNs function. Stop and investigate any history mismatch. Check Supabase security/health advisors and test the affected app flows after deployment.
+The first command previews pending migrations. The second previews again, applies pending migrations to the exact shared project, deploys `demo-signup` and `notify-symptom-break`, and lists migration status. It never resets the database, loads seeds or pushes project configuration. Stop and investigate any history mismatch. Check Supabase security/health advisors and test the affected app flows after deployment.
 
 For read-only hosted HTTP checks, set the public `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY`, then run `node test-tools/hosted-health.mjs`. This checks Auth, unsigned-access denial, and invalid-signup rejection without creating any users. The more extensive `hosted-demo.e2e.mjs` creates synthetic users and needs targeted cleanup afterward.
 
@@ -66,6 +66,6 @@ App changes still require a new Xcode build and distribution to testers. Databas
 - Auth, private storage, and the nine public tables are present; all public tables have RLS enabled.
 - The signup-quota table is intentionally private with no client policies. Do not add a permissive policy just to remove its [informational advisor notice](https://supabase.com/docs/guides/database/database-linter?lint=0008_rls_enabled_no_policy).
 - Leaked-password protection is disabled on this Free-plan demo. Supabase makes [leaked-password protection](https://supabase.com/docs/guides/auth/password-security#password-strength-and-leaked-password-protection) available on Pro and above; this setup did not change billing or plans.
-- APNs credentials and live remote push remain separate work. Foreground check-ins continue to use polling.
+- Manage the push credentials and signing secret through the [Edge Function setup](../supabase/functions/notify-symptom-break/README.md). Foreground check-ins continue to use polling.
 
 References: [Supabase access control](https://supabase.com/docs/guides/platform/access-control), [migration workflow](https://supabase.com/docs/guides/deployment/managing-environments), [API keys](https://supabase.com/docs/guides/getting-started/api-keys).

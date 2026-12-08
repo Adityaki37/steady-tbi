@@ -128,7 +128,12 @@ struct AccountView: View {
                 }
                 .onChange(of: scenePhase) { _, value in
                     if value != .active { preview = nil; client.clearVisibleData() }
-                    else if client.session != nil { Task { await refreshSharedWorkspace() } }
+                    else if client.session != nil {
+                        Task { await refreshSharedWorkspace() }
+                        if accountRole == .survivor {
+                            Task { await push.requestAuthorizationAndRegister() }
+                        }
+                    }
                 }
                 .onChange(of: client.can(.attachments, .read)) { _, allowed in if !allowed { preview = nil } }
                 .onChange(of: client.circleID) { _, _ in
@@ -141,7 +146,16 @@ struct AccountView: View {
                     kind = role?.initialJournalKind ?? .symptoms
                     resetWorkspaceTabs(for: role)
                 }
-                .onChange(of: push.deviceToken) { _, _ in Task { await registerPushTokenIfPossible() } }
+                .onChange(of: push.registration) { _, registration in
+                    guard accountRole == .survivor, let registration,
+                          let userID = client.session?.user.id else { return }
+                    Task {
+                        guard client.session?.user.id == userID else { return }
+                        do { try await client.registerDeviceToken(registration.token) }
+                        catch is CancellationError { }
+                        catch { PushRegistrar.logger.error("Could not upload the APNs device token") }
+                    }
+                }
         .id(client.session?.user.id)
         .onChange(of: client.session?.user.id, initial: true) { _, userID in
             editing = nil; editor = false; promptEditor = nil; preview = nil; deleting = nil; importing = false
@@ -156,10 +170,9 @@ struct AccountView: View {
             resetWorkspaceTabs(for: accountRole)
             if profileEditor?.id != userID { profileEditor = nil }
             if setupErrorFor != userID { setupErrorFor = nil }
-            if userID != nil {
-                push.requestAuthorizationAndRegister()
-                Task { await registerPushTokenIfPossible() }
-            }
+        }
+        .task(id: client.session?.user.id) {
+            if accountRole == .survivor { await push.requestAuthorizationAndRegister() }
         }
         .task(id: SetupCheck(userID: client.session?.user.id, role: client.session?.user.profileRole, retry: setupRetry)) {
             guard client.session?.user.profileRole == .survivor, let id = client.session?.user.id else { return }
@@ -177,9 +190,7 @@ struct AccountView: View {
         }
         .task {
             if client.session != nil {
-                push.requestAuthorizationAndRegister()
                 await refreshSharedWorkspace()
-                await registerPushTokenIfPossible()
             }
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(15)) } catch { return }
@@ -970,12 +981,6 @@ struct AccountView: View {
     }
     private func accountLabel(_ address: String) -> String {
         hostedDemo ? DemoAccount.username(for: address) : address
-    }
-    // Upload the captured APNs token once the user is signed in. Silent on failure
-    // (for example without a paid Apple account); the foreground refresh is the fallback.
-    private func registerPushTokenIfPossible() async {
-        guard client.session != nil, let token = push.deviceToken else { return }
-        do { try await client.registerDeviceToken(token) } catch { }
     }
 }
 

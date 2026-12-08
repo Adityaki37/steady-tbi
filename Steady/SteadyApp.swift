@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import UserNotifications
+import OSLog
 
 // Shared handoff for the APNs device token. The app delegate captures the token
 // asynchronously from the system; the account layer reads it once the user is
@@ -8,14 +9,29 @@ import UserNotifications
 // needs this and keeps working with no account and no token.
 @MainActor final class PushRegistrar: ObservableObject {
     static let shared = PushRegistrar()
-    @Published private(set) var deviceToken: String?
+    nonisolated static let logger = Logger(subsystem: "com.aditya.steadydemo", category: "Push")
+    @Published private(set) var registration: Registration?
+
+    struct Registration: Equatable {
+        let token: String
+        let attempt = UUID()
+    }
+
     private init() {}
-    func update(_ hexToken: String) { deviceToken = hexToken }
-    func requestAuthorizationAndRegister() {
+
+    func update(_ hexToken: String) {
+        Self.logger.info("Received an APNs device token")
+        registration = Registration(token: hexToken)
+    }
+
+    func requestAuthorizationAndRegister() async {
         let center = UNUserNotificationCenter.current()
-        center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
-            guard granted else { return }
-            DispatchQueue.main.async { UIApplication.shared.registerForRemoteNotifications() }
+        do {
+            guard try await center.requestAuthorization(options: [.alert, .sound]),
+                  !Task.isCancelled else { return }
+            UIApplication.shared.registerForRemoteNotifications()
+        } catch {
+            Self.logger.error("Notification authorization failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 }
@@ -46,9 +62,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     }
     func application(_ application: UIApplication,
                      didFailToRegisterForRemoteNotificationsWithError error: Error) {
-        // Registration can fail without a paid Apple Developer account + APNs setup.
-        // The app still works; cross-device delivery simply stays unavailable and the
-        // foreground refresh remains the fallback.
+        let error = error as NSError
+        PushRegistrar.logger.error("APNs registration failed: \(error.domain, privacy: .public) \(error.code)")
     }
 }
 
