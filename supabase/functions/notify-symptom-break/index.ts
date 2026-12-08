@@ -2,33 +2,26 @@
 //
 // Caregiver-triggered cross-device push. A symptom-break check-in fires the
 // database trigger private.notify_symptom_break(), which invokes this function
-// with the circle owner's registered device tokens. This function signs an APNs
-// JWT from secrets and sends a calm notification to the survivor's devices.
+// with the saved check-in ID. The function resolves the circle owner and their
+// registered devices before sending the alert.
 //
 // NO SECRETS ARE COMMITTED. All credentials are read ONLY from Deno.env and must
 // be provided via `supabase secrets set` (see README.md in this directory).
 // Live APNs delivery requires a PAID Apple Developer account and a real APNs
 // auth key (.p8). Never commit a .p8 or any key/team/bundle value to the repo.
 
-import { createClient } from "jsr:@supabase/supabase-js@2";
-import { create, getNumericDate } from "https://deno.land/x/djwt@v3.0.2/mod.ts";
-
 // Calm copy shown to the survivor. Intentionally gentle and non-alarming.
 const MESSAGE =
   "A caregiver noticed a possible symptom and suggests taking a break.";
 
+type PushEnvironment = "sandbox" | "production";
+
 interface IncomingToken {
   token: string;
-  environment?: "sandbox" | "production";
+  environment: PushEnvironment;
 }
-interface Payload {
-  check_in_id?: string;
-  circle_id?: string;
-  owner_id?: string;
-  // The trigger forwards the owner's tokens, but we re-load them with the
-  // service role below so authorization never depends on request-body data.
-  tokens?: IncomingToken[];
-}
+const CHECK_IN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const encoder = new TextEncoder();
 
 const env = (name: string): string => {
   const value = Deno.env.get(name);
@@ -37,7 +30,7 @@ const env = (name: string): string => {
 };
 
 // APNs host per token environment. Sandbox tokens go to the sandbox gateway.
-const apnsHost = (environment: string): string =>
+const apnsHost = (environment: PushEnvironment): string =>
   environment === "production"
     ? "https://api.push.apple.com"
     : "https://api.sandbox.push.apple.com";
@@ -47,6 +40,7 @@ async function importPrivateKey(pem: string): Promise<CryptoKey> {
   // Strip the PKCS#8 PEM header/footer and whitespace, leaving base64 DER.
   const marker = (edge: string) => `-----${edge} PRIVATE KEY-----`;
   const body = pem
+    .replace(/\\n/g, "\n")
     .replace(marker("BEGIN"), "")
     .replace(marker("END"), "")
     .replace(/\s+/g, "");
@@ -60,14 +54,49 @@ async function importPrivateKey(pem: string): Promise<CryptoKey> {
   );
 }
 
-// Sign the short-lived APNs provider JWT (valid up to 60 minutes per Apple).
-async function apnsAuthToken(): Promise<string> {
-  const key = await importPrivateKey(env("APNS_PRIVATE_KEY"));
-  return await create(
-    { alg: "ES256", kid: env("APNS_KEY_ID"), typ: "JWT" },
-    { iss: env("APNS_TEAM_ID"), iat: getNumericDate(0) },
+async function signProviderToken(environment: PushEnvironment, issuedAt: number): Promise<string> {
+  const scopedPrefix = `APNS_${environment.toUpperCase()}`;
+  const prefix = Deno.env.get(`${scopedPrefix}_KEY_ID`) || Deno.env.get(`${scopedPrefix}_PRIVATE_KEY`)
+    ? scopedPrefix
+    : "APNS";
+  const key = await importPrivateKey(env(`${prefix}_PRIVATE_KEY`));
+  const encode = (value: string) =>
+    btoa(value).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const header = encode(JSON.stringify({ alg: "ES256", kid: env(`${prefix}_KEY_ID`) }));
+  const claims = encode(JSON.stringify({ iss: env("APNS_TEAM_ID"), iat: issuedAt }));
+  const input = `${header}.${claims}`;
+  const signature = await crypto.subtle.sign(
+    { name: "ECDSA", hash: "SHA-256" },
     key,
+    encoder.encode(input),
   );
+  return `${input}.${encode(String.fromCharCode(...new Uint8Array(signature)))}`;
+}
+
+const providerTokens = new Map<PushEnvironment, { issuedAt: number; value: Promise<string> }>();
+function apnsAuthToken(environment: PushEnvironment): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  const cached = providerTokens.get(environment);
+  // APNs rejects tokens that expire or are rotated too frequently on a connection.
+  if (cached && now - cached.issuedAt < 45 * 60) return cached.value;
+  const value = signProviderToken(environment, now).catch((error) => {
+    providerTokens.delete(environment);
+    throw error;
+  });
+  providerTokens.set(environment, { issuedAt: now, value });
+  return value;
+}
+
+async function readRows<Row>(table: string, query: Record<string, string>): Promise<Row[]> {
+  const url = new URL(`/rest/v1/${table}`, env("SUPABASE_URL"));
+  url.search = new URLSearchParams(query).toString();
+  const serviceKey = env("SUPABASE_SERVICE_ROLE_KEY");
+  const response = await fetch(url, {
+    headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` },
+    signal: AbortSignal.timeout(4000),
+  });
+  if (!response.ok) throw new Error(`${table}: HTTP ${response.status}`);
+  return await response.json();
 }
 
 Deno.serve(async (req: Request): Promise<Response> => {
@@ -75,38 +104,50 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return new Response("Method not allowed", { status: 405 });
   }
   const webhookSecret = Deno.env.get("SYMPTOM_BREAK_WEBHOOK_SECRET");
-  if (!webhookSecret || req.headers.get("x-steady-webhook-secret") !== webhookSecret) {
+  const timestamp = req.headers.get("x-steady-webhook-timestamp") ?? "";
+  const signature = req.headers.get("x-steady-webhook-signature") ?? "";
+  const age = Math.floor(Date.now() / 1000) - Number(timestamp);
+  if (!webhookSecret || !/^\d{10}$/.test(timestamp) || age < -15 || age > 120 ||
+      !/^[0-9a-f]{64}$/.test(signature)) {
     return new Response("Unauthorized", { status: 401 });
   }
 
-  let payload: Payload;
+  let payload: { check_in_id?: unknown } | null;
   try {
     payload = await req.json();
   } catch {
     return new Response("Invalid JSON body", { status: 400 });
   }
-  if (!payload.owner_id) {
-    return new Response("Missing owner_id", { status: 400 });
+  const checkInID = payload?.check_in_id;
+  if (typeof checkInID !== "string" || !CHECK_IN_ID.test(checkInID)) {
+    return new Response("Invalid check_in_id", { status: 400 });
+  }
+  const webhookKey = await crypto.subtle.importKey(
+    "raw", encoder.encode(webhookSecret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"],
+  );
+  const bytes = Uint8Array.from(signature.match(/../g)!, (pair) => parseInt(pair, 16));
+  if (!await crypto.subtle.verify("HMAC", webhookKey, bytes, encoder.encode(`${checkInID}.${timestamp}`))) {
+    return new Response("Unauthorized", { status: 401 });
   }
 
-  // Re-load the owner's tokens with the service role so authorization is a
-  // server-side decision, never trust-the-body. SUPABASE_URL and
-  // SUPABASE_SERVICE_ROLE_KEY are injected into the function environment.
-  const supabase = createClient(
-    env("SUPABASE_URL"),
-    env("SUPABASE_SERVICE_ROLE_KEY"),
-  );
-  const { data: rows, error } = await supabase
-    .from("device_tokens")
-    .select("token, environment")
-    .eq("user_id", payload.owner_id)
-    .eq("platform", "ios");
-  if (error) {
-    return new Response(`Token lookup failed: ${error.message}`, {
-      status: 500,
+  let checkIn;
+  let tokens: IncomingToken[];
+  try {
+    [checkIn] = await readRows<{ circle_id: string; circles: { owner_id: string } }>("check_ins", {
+      select: "circle_id,circles!inner(owner_id)",
+      id: `eq.${checkInID}`,
+      category: "eq.symptom_break",
     });
+    if (!checkIn) return new Response(null, { status: 204 });
+    tokens = await readRows<IncomingToken>("device_tokens", {
+      select: "token,environment",
+      user_id: `eq.${checkIn.circles.owner_id}`,
+      platform: "eq.ios",
+    });
+  } catch (error) {
+    console.error("Symptom-break recipient lookup failed", error instanceof Error ? error.message : "");
+    return new Response("Recipient lookup failed", { status: 500 });
   }
-  const tokens = (rows ?? []) as IncomingToken[];
   if (tokens.length === 0) {
     return new Response(JSON.stringify({ sent: 0, reason: "no tokens" }), {
       status: 200,
@@ -114,24 +155,34 @@ Deno.serve(async (req: Request): Promise<Response> => {
     });
   }
 
-  const bundleId = env("APNS_BUNDLE_ID");
-  const authToken = await apnsAuthToken();
+  let bundleId: string;
+  try {
+    bundleId = env("APNS_BUNDLE_ID");
+  } catch (error) {
+    console.error("APNs provider configuration is unavailable", error instanceof Error ? error.message : "");
+    return new Response("APNs provider configuration is unavailable", { status: 503 });
+  }
   const body = JSON.stringify({
     aps: {
       alert: { title: "Steady", body: MESSAGE },
       sound: "default",
     },
     category: "symptom_break",
-    check_in_id: payload.check_in_id ?? null,
-    circle_id: payload.circle_id ?? null,
+    check_in_id: checkInID,
+    circle_id: checkIn.circle_id,
   });
 
-  let sent = 0;
-  const failures: string[] = [];
-  for (const entry of tokens) {
+  const results = await Promise.all(tokens.map(async (entry) => {
     const environment = entry.environment === "production"
       ? "production"
       : "sandbox";
+    let authToken: string;
+    try {
+      authToken = await apnsAuthToken(environment);
+    } catch (error) {
+      console.error("APNs provider configuration is unavailable", environment, error instanceof Error ? error.message : "");
+      return { reason: "APNs provider configuration is unavailable", configuration: true };
+    }
     try {
       const resp = await fetch(`${apnsHost(environment)}/3/device/${entry.token}`, {
         method: "POST",
@@ -140,18 +191,22 @@ Deno.serve(async (req: Request): Promise<Response> => {
           "apns-topic": bundleId,
           "apns-push-type": "alert",
           "content-type": "application/json",
+          "apns-collapse-id": checkInID,
         },
         body,
+        signal: AbortSignal.timeout(10000),
       });
-      if (resp.ok) sent++;
-      else failures.push(`${resp.status}`);
-    } catch (e) {
-      failures.push(String(e));
+      if (resp.ok) return null;
+      const failure = await resp.json().catch(() => null);
+      return { status: resp.status, reason: failure?.reason ?? "unknown" };
+    } catch {
+      return { reason: "APNs transport failed" };
     }
-  }
+  }));
+  const failures = results.filter((failure) => failure !== null);
+  if (failures.length) console.error("Symptom-break APNs delivery failures", failures);
+  const sent = tokens.length - failures.length;
 
-  return new Response(JSON.stringify({ sent, failures }), {
-    status: 200,
-    headers: { "Content-Type": "application/json" },
-  });
+  const status = sent > 0 ? 200 : failures.every((failure) => failure.configuration) ? 503 : 502;
+  return Response.json({ sent, failures }, { status });
 });

@@ -1,11 +1,12 @@
 import { PGlite } from '@electric-sql/pglite';
+import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 
 // Real PostgreSQL SQL/RLS execution in WASM. Auth and Storage tables are minimal
 // test doubles, not the Supabase HTTP/Auth/Storage services or a deployed project.
-const db = new PGlite();
+const db = new PGlite({extensions: {pgcrypto}});
 let assertions = 0;
 const check = (value, expected, label) => { assert.deepEqual(value, expected, label); assertions++; };
 const users = {
@@ -236,6 +237,40 @@ try {
   check((await as('survivor',"select * from public.check_ins where circle_id=$1 and category='symptom_break'",[circle])).rows.length,1,'survivor reads the symptom-break check-in');
   check((await as('clinician',"select * from public.check_ins where circle_id=$1 and category='symptom_break'",[circle])).rows.length,0,'clinician cannot read the symptom-break check-in');
   check((await as('outsider',"select * from public.check_ins where circle_id=$1 and category='symptom_break'",[circle])).rows.length,0,'outsider cannot read the symptom-break check-in');
+  // The extensions are absent from PGlite. Stand in only for Vault reads and
+  // pg_net's queue boundary so the actual trigger and RLS still run in Postgres.
+  await db.exec(`
+    create schema extensions;
+    create extension pgcrypto with schema extensions;
+    create schema vault;
+    create table vault.decrypted_secrets (name text, decrypted_secret text);
+    insert into vault.decrypted_secrets values
+      ('steady_project_url', 'https://example.test/'),
+      ('steady_symptom_break_webhook_secret', 'fictional-webhook-secret');
+    create schema net;
+    create table net.test_queue (url text, body jsonb, headers jsonb);
+    create function net.http_post(url text, body jsonb default '{}', params jsonb default '{}',
+                                  headers jsonb default '{}', timeout_milliseconds integer default 1000)
+    returns bigint language sql as $$
+      insert into net.test_queue values (url, body, headers) returning 1::bigint
+    $$;
+  `);
+  const queuedBreak = (await as('caregiver',
+    "insert into public.check_ins(circle_id,sender_id,category,body) values($1,$2,'symptom_break','Take a break.') returning id",
+    [circle, users.caregiver])).rows[0];
+  await as('caregiver', "insert into public.check_ins(circle_id,sender_id,body) values($1,$2,'General check-in')",
+    [circle, users.caregiver]);
+  const queue = (await db.query("select * from net.test_queue")).rows;
+  const timestamp = queue[0]?.headers['x-steady-webhook-timestamp'];
+  assert.match(timestamp, /^\d{10}$/);
+  const signature = createHmac('sha256', 'fictional-webhook-secret')
+    .update(`${queuedBreak.id}.${timestamp}`).digest('hex');
+  check(queue, [{
+    url: 'https://example.test/functions/v1/notify-symptom-break',
+    body: {check_in_id: queuedBreak.id},
+    headers: {'Content-Type': 'application/json', 'x-steady-webhook-timestamp': timestamp,
+      'x-steady-webhook-signature': signature}
+  }], 'only the symptom-break check-in queues a webhook with the saved check-in ID');
   // device_tokens: a user owns only their own rows; no cross-user access.
   await as('survivor',"insert into public.device_tokens(user_id,token,platform,environment) values($1,'survivor-token-aaaa','ios','sandbox')",[users.survivor]);
   await as('caregiver',"insert into public.device_tokens(user_id,token,platform,environment) values($1,'caregiver-token-bbbb','ios','production')",[users.caregiver]);

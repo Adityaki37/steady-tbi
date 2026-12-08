@@ -96,6 +96,7 @@ projectdebug=config('projectdebug',projectcommon+'DEBUG_INFORMATION_FORMAT = dwa
 projectrelease=config('projectrelease',projectcommon+'DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym"; SWIFT_COMPILATION_MODE = wholemodule; SWIFT_OPTIMIZATION_LEVEL = "-O";')
 targetcommon='''ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 CODE_SIGN_STYLE = Automatic; DEVELOPMENT_TEAM = ""; CURRENT_PROJECT_VERSION = 1; MARKETING_VERSION = 0.2.0;
+CODE_SIGN_ENTITLEMENTS = Steady/Steady.entitlements;
 INFOPLIST_KEY_UIBackgroundModes = "remote-notification";
 GENERATE_INFOPLIST_FILE = YES; INFOPLIST_KEY_CFBundleDisplayName = Steady;
 INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
@@ -107,8 +108,11 @@ PRODUCT_BUNDLE_IDENTIFIER = com.aditya.steadydemo; PRODUCT_NAME = "$(TARGET_NAME
 SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SUPPORTS_MACCATALYST = NO; TARGETED_DEVICE_FAMILY = "1,2";
 LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 '''
-targetdebug=config('targetdebug',targetcommon)
-targetrelease=config('targetrelease',targetcommon)
+targetdebug=config('targetdebug',targetcommon.replace('INFOPLIST_KEY_UIBackgroundModes', 'STEADY_APS_ENVIRONMENT = development;\nINFOPLIST_KEY_UIBackgroundModes'))
+targetrelease=config('targetrelease',targetcommon.replace('INFOPLIST_KEY_UIBackgroundModes', '''STEADY_APS_ENVIRONMENT = production;
+"STEADY_APS_ENVIRONMENT[sdk=iphonesimulator*]" = development;
+"SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos*]" = "$(inherited) STEADY_APNS_PRODUCTION";
+INFOPLIST_KEY_UIBackgroundModes'''))
 projectconfigs=obj('projectconfigs',f'isa = XCConfigurationList; buildConfigurations = ({projectdebug},{projectrelease},); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;')
 targetconfigs=obj('targetconfigs',f'isa = XCConfigurationList; buildConfigurations = ({targetdebug},{targetrelease},); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;')
 target=obj('target',f'isa = PBXNativeTarget; buildConfigurationList = {targetconfigs}; buildPhases = ({sourcephase},{frameworkphase},{resphase},); buildRules = (); dependencies = (); name = Steady; packageProductDependencies = ({packageproduct},); productName = Steady; productReference = {product}; productType = "com.apple.product-type.application";')

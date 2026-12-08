@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       apply:
-        description: Apply migrations and deploy demo-signup (false previews migrations only)
+        description: Apply migrations and deploy Edge Functions (false previews migrations only)
         required: true
         type: boolean
         default: false

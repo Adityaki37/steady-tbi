@@ -27,8 +27,9 @@ npx --yes supabase@2.122.0 db push --project-ref "$project_ref" --skip-vault --d
 if [ "$mode" = apply ]; then
   npx --yes supabase@2.122.0 db push --project-ref "$project_ref" --skip-vault --yes
   npx --yes supabase@2.122.0 functions deploy demo-signup --project-ref "$project_ref" --use-api --yes
+  npx --yes supabase@2.122.0 functions deploy notify-symptom-break --project-ref "$project_ref" --use-api --yes
   npx --yes supabase@2.122.0 migration list --project-ref "$project_ref"
-  echo 'Database migrations and demo-signup deployed. APNs configuration is separate.'
+  echo 'Database migrations, demo-signup and notify-symptom-break deployed.'
 else
   echo 'Plan only. To deploy the reviewed changes, run: sh scripts/deploy-backend.sh apply'
 fi
