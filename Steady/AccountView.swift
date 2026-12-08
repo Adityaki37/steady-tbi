@@ -213,19 +213,10 @@ struct AccountView: View {
             todayTab(accountRole)
                 .tabItem { Label("Today", systemImage: "sun.max") }.tag(WorkspaceTab.today)
             workspaceTab("Journal") {
-                if sharedRefreshError {
-                    Section {
-                        Text("Couldn’t refresh shared information. Try again when you’re connected.")
-                        Button("Retry refresh") { Task { await refreshSharedWorkspace() } }.disabled(busy)
-                    }
-                }
-                if client.circleID != nil { recordsSection(journalKind, files: false) }
-                else if !sharedRefreshError {
-                    if busy && sharedLastChecked == nil {
-                        Section { ProgressView("Loading shared journal") }
-                    } else {
-                        noCircleSection
-                    }
+                if sharedRefreshError || client.role == nil {
+                    sharedHistoryStatus
+                } else {
+                    recordsSection(journalKind, files: false)
                 }
                 if let sharedLastChecked, !sharedRefreshError {
                     Section {
@@ -236,7 +227,11 @@ struct AccountView: View {
             }
                 .tabItem { Label("Journal", systemImage: "book.closed") }.tag(WorkspaceTab.journal)
             workspaceTab("Files") {
-                if client.circleID != nil { recordsSection(.attachments, files: true) } else { noCircleSection }
+                if sharedRefreshError || client.role == nil {
+                    sharedHistoryStatus
+                } else {
+                    recordsSection(.attachments, files: true)
+                }
             }
                 .tabItem { Label("Files", systemImage: "folder") }.tag(WorkspaceTab.files)
             workspaceTab("Care circle") { circleTab(accountRole) }
@@ -565,11 +560,12 @@ struct AccountView: View {
                 Text(role == .survivor ? "Create your circle so your care team can join." : "Ask your survivor for a code, then join their circle.")
             } else {
                 Picker("Circle", selection: Binding(get: { client.circleID }, set: { value in
-                    preview = nil; invitationToken = ""; client.clearVisibleData(); client.circleID = value
-                    Task { await perform { try await client.refresh() } }
+                    guard let value else { return }
+                    client.selectCircle(value)
+                    Task { await refreshSharedWorkspace() }
                 })) {
                     ForEach(client.circles) { Text($0.name).tag(Optional($0.id)) }
-                }.pickerStyle(.menu)
+                }.pickerStyle(.menu).disabled(busy)
                 if let circleRole = client.role {
                     Text("Your role: \(circleRole.capitalized)").foregroundStyle(Palette.secondaryText)
                 }
@@ -731,6 +727,19 @@ struct AccountView: View {
             }.disabled(busy || acceptToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
     }
+    @ViewBuilder private var sharedHistoryStatus: some View {
+        if sharedRefreshError {
+            Section {
+                Text("Couldn’t refresh shared information. Try again when you’re connected.")
+                Button("Retry refresh") { Task { await refreshSharedWorkspace() } }.disabled(busy)
+            }
+        } else if busy || sharedLastChecked == nil {
+            Section { ProgressView("Loading shared history") }
+        } else {
+            noCircleSection
+        }
+    }
+
     private func recordsSection(_ kind: RecordKind, files: Bool) -> some View {
         Section(secondary: files ? "Shared files" : "Shared journal") {
             if !files {
@@ -773,7 +782,6 @@ struct AccountView: View {
                         }.buttonStyle(.borderless)
                     }.padding(.vertical, 8)
                 }
-                Text("Showing up to 200 most recent shared records. This demo does not paginate older records.").font(.caption).foregroundStyle(Palette.secondaryText)
             }
         }
     }

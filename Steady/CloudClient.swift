@@ -217,18 +217,21 @@ private enum SessionKeychain {
     @Published private(set) var invitations: [CloudInvitation] = []
     @Published private(set) var roster: [CircleRosterEntry] = []
     @Published private(set) var grants: [RoleGrant] = []
-    @Published var circleID: UUID?
+    @Published private(set) var circleID: UUID?
     @Published var message: String?
     let config: BackendConfig?
     private let network: URLSession
+    private let preferences: UserDefaults
     private var refreshTask: Task<CloudSession, Error>?
     private var pushUpload: Task<Void, Error>?
     private var signingOut = false
     private var generation = UUID()
     private var sessionEpoch = UUID()
     private var temporaryFiles: [URL] = []
-    init(config: BackendConfig? = BackendConfig.load(), network: URLSession? = nil, initialSession: CloudSession? = nil) {
+    init(config: BackendConfig? = BackendConfig.load(), network: URLSession? = nil,
+         initialSession: CloudSession? = nil, preferences: UserDefaults = .standard) {
         self.config = config
+        self.preferences = preferences
         let configuration = URLSessionConfiguration.ephemeral; configuration.urlCache = nil; configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         self.network = network ?? URLSession(configuration: configuration)
         if let initialSession { session = initialSession }
@@ -470,25 +473,68 @@ private enum SessionKeychain {
             _ = try? await network.data(for: request)
         }
     }
+    private var circleSelectionKey: String? {
+        guard let config, let user = session?.user.id else { return nil }
+        return "steady.selectedCircle.\(config.url.absoluteString).\(user.uuidString)"
+    }
+
+    func selectCircle(_ id: UUID) {
+        guard circles.contains(where: { $0.id == id }) else { return }
+        setSelectedCircle(id)
+    }
+
+    private func setSelectedCircle(_ id: UUID?) {
+        if circleID != id {
+            clearVisibleData()
+            circleID = id
+        }
+        if let key = circleSelectionKey { preferences.set(id?.uuidString, forKey: key) }
+    }
+
     func loadCircles(selecting preferredCircle: UUID? = nil) async throws {
         let expected = sessionEpoch
         do {
-            let data = try await request("rest/v1/circles?select=id,name,owner_id&order=created_at")
-            guard sessionEpoch == expected, session != nil else { throw CancellationError() }
+            let data = try await request("rest/v1/circles?select=id,name,owner_id&order=created_at.asc,id.asc")
+            guard sessionEpoch == expected, let user = session?.user.id else { throw CancellationError() }
             circles = try JSONDecoder().decode([CloudCircle].self, from: data)
-            let selection = preferredCircle ?? circleID
-            let nextCircle = circles.first(where: { $0.id == selection })?.id ?? circles.first?.id
-            if nextCircle != circleID {
-                clearVisibleData()
-                circleID = nextCircle
-            }
+            let saved = circleSelectionKey.flatMap { preferences.string(forKey: $0) }.flatMap(UUID.init(uuidString:))
+            let selection = [preferredCircle, circleID, saved]
+                .compactMap { $0 }
+                .first { id in circles.contains(where: { $0.id == id }) }
+            let owned = circles.first { $0.owner_id == user }?.id
+            setSelectedCircle(selection ?? owned ?? circles.first?.id)
             try await refresh()
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             if sessionEpoch == expected { clearVisibleData(); circles = []; circleID = nil }
-            // A network error clears content but retains the account for retry.
+            // Keep the last selection in preferences so a successful retry can restore it.
             throw error
         }
     }
+
+    private func loadRecords(circle id: UUID, generation expected: UUID) async throws -> [CloudRecord] {
+        let pageSize = 200
+        // A stable cursor keeps tied timestamps and concurrent inserts from shifting the next page.
+        let path = "rest/v1/records?circle_id=eq.\(id.uuidString)&order=created_at.desc,id.desc&limit=\(pageSize)"
+        var records: [CloudRecord] = []
+        var nextPage = path
+        while true {
+            let data = try await request(nextPage)
+            guard generation == expected, circleID == id else { throw CancellationError() }
+            let page = try JSONDecoder().decode([CloudRecord].self, from: data)
+            records.append(contentsOf: page)
+            guard page.count == pageSize, let last = page.last else { return records }
+            guard let timestamp = last.created_at.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else {
+                throw DemoError.invalid("Couldn’t read the date of an older journal entry.")
+            }
+            let older = "&or=(created_at.lt.\(timestamp),and(created_at.eq.\(timestamp),id.lt.\(last.id.uuidString)))"
+            let next = path + older
+            guard next != nextPage else { throw DemoError.invalid("Couldn’t load the next page of journal entries.") }
+            nextPage = next
+        }
+    }
+
     func refresh() async throws {
         guard let id = circleID else { clearVisibleData(); return }
         generation = UUID(); let expected = generation
@@ -497,8 +543,7 @@ private enum SessionKeychain {
             let assigned = try JSONDecoder().decode(String?.self, from: roleData)
             let permissionData = try await rpc("my_permissions", ["c": id.uuidString])
             let newPermissions = try JSONDecoder().decode([CloudPermission].self, from: permissionData)
-            let recordData = try await request("rest/v1/records?circle_id=eq.\(id.uuidString)&order=created_at.desc&limit=200")
-            let newRecords = try JSONDecoder().decode([CloudRecord].self, from: recordData)
+            let newRecords = try await loadRecords(circle: id, generation: expected)
             let checkData = try await request("rest/v1/check_ins?circle_id=eq.\(id.uuidString)&order=created_at.desc&limit=25")
             let newCheckIns = try JSONDecoder().decode([CloudCheckIn].self, from: checkData)
             var newSharedProfile: SharedSurvivorProfile?
