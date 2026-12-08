@@ -8,6 +8,9 @@ private final class OfflineRegressionProtocol: URLProtocol {
     private static let lock = NSLock()
     private static var offline = false
     private static var profileSharing: Bool?
+    private static var archivedRecords = false
+    static func setArchivedRecords(_ value: Bool) { lock.lock(); defer { lock.unlock() }; archivedRecords = value }
+    private static func hasArchivedRecords() -> Bool { lock.lock(); defer { lock.unlock() }; return archivedRecords }
     static func setOffline(_ value: Bool) { lock.lock(); defer { lock.unlock() }; offline = value }
     static func setProfileSharing(_ value: Bool?) { lock.lock(); defer { lock.unlock() }; profileSharing = value }
     private static func isOffline() -> Bool { lock.lock(); defer { lock.unlock() }; return offline }
@@ -41,7 +44,33 @@ private final class OfflineRegressionProtocol: URLProtocol {
         case "/rest/v1/rpc/accept_invite": payload = invitedCircle
         case "/rest/v1/rpc/my_role": payload = Self.sharing() == nil ? "survivor" : "caregiver"
         case "/rest/v1/rpc/my_permissions": payload = [["kind": "symptoms", "can_read": true, "can_add": true, "can_edit": true, "can_delete": true]] as [[String: Any]]
-        case "/rest/v1/records": payload = [["id": "00000000-0000-4000-8000-000000000003", "circle_id": circle, "kind": "symptoms", "author_id": user, "title": "Fictional symptom", "body": "Fictional test only", "created_at": "2026-10-28T12:00:00Z", "updated_at": "2026-10-28T12:00:00Z"]]
+        case "/rest/v1/records":
+            let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: true)?.queryItems ?? []
+            let circleID = query.first { $0.name == "circle_id" }?.value.map { String($0.dropFirst(3)) } ?? circle
+            let timestamp = "2026-10-28T12:00:00.123456+00:00"
+            func record(_ index: Int) -> [String: Any] {
+                ["id": Self.recordID(index), "circle_id": circleID,
+                 "kind": index == 1 ? "symptoms" : "observations", "author_id": user,
+                 "title": "Fictional entry \(index)", "body": "Fictional test only",
+                 "created_at": timestamp, "updated_at": timestamp]
+            }
+            if Self.hasArchivedRecords() {
+                guard query.contains(URLQueryItem(name: "order", value: "created_at.desc,id.desc")),
+                      query.contains(URLQueryItem(name: "limit", value: "200")) else {
+                    client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
+                }
+                if let cursor = query.first(where: { $0.name == "or" })?.value {
+                    guard cursor == "(created_at.lt.\(timestamp),and(created_at.eq.\(timestamp),id.lt.\(Self.recordID(2))))",
+                          request.url!.absoluteString.contains("%2B") else {
+                        client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
+                    }
+                    payload = [record(1)]
+                } else {
+                    payload = (2...201).reversed().map(record)
+                }
+            } else {
+                payload = [record(1)]
+            }
         case "/rest/v1/circle_members":
             if let shared = Self.sharing() {
                 payload = [["user_id": user, "role": "caregiver", "shares_survivor_profile": shared]] as [[String: Any]]
@@ -75,6 +104,10 @@ private final class OfflineRegressionProtocol: URLProtocol {
             if count <= 0 { return data }
             data.append(contentsOf: buffer.prefix(count))
         }
+    }
+
+    static func recordID(_ index: Int) -> String {
+        String(format: "00000000-0000-4000-8000-%012d", index)
     }
 
     static let returningSurvivorID = "00000000-0000-4000-8000-000000000002"
@@ -240,6 +273,56 @@ final class CloudClientTests: XCTestCase {
         try await client.accept("fictional invitation")
         XCTAssertEqual(client.circleID?.uuidString, "00000000-0000-4000-8000-000000000004",
                        "Joining another circle selects it immediately")
+    }
+
+    @MainActor func testOlderJournalEntriesAndSelectedCircleSurviveRelaunch() async throws {
+        OfflineRegressionProtocol.setArchivedRecords(true)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [OfflineRegressionProtocol.self]
+        let network = URLSession(configuration: configuration)
+        let suite = UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            preferences.removePersistentDomain(forName: suite)
+            network.invalidateAndCancel()
+            OfflineRegressionProtocol.setArchivedRecords(false)
+            OfflineRegressionProtocol.setOffline(false)
+        }
+        let config = BackendConfig(url: URL(string: "https://fictional.invalid")!, key: "sb_publishable_TEST_PLACEHOLDER")
+        func session(for id: String) -> CloudSession {
+            CloudSession(access_token: "fictional-access-token", refresh_token: "fictional-refresh-token",
+                expires_at: Date().timeIntervalSince1970 + 3600,
+                user: CloudUser(id: UUID(uuidString: id)!, email: "fictional@example.test"))
+        }
+        let survivor = session(for: OfflineRegressionProtocol.returningSurvivorID)
+        let client = CloudClient(config: config, network: network, initialSession: survivor, preferences: preferences)
+        try await client.loadCircles()
+        let first = try XCTUnwrap(client.circles.first?.id)
+        let second = try XCTUnwrap(client.circles.last?.id)
+        XCTAssertNotEqual(first, second)
+        XCTAssertEqual(client.circleID, first)
+        client.selectCircle(second)
+        XCTAssertTrue(client.records.isEmpty, "Switching circles must clear the previous circle's history")
+
+        let reopened = CloudClient(config: config, network: network, initialSession: survivor, preferences: preferences)
+        OfflineRegressionProtocol.setOffline(true)
+        do {
+            try await reopened.loadCircles()
+            XCTFail("Expected the initial load to fail while offline")
+        } catch {
+            XCTAssertTrue(reopened.records.isEmpty)
+        }
+        OfflineRegressionProtocol.setOffline(false)
+        try await reopened.loadCircles()
+        XCTAssertEqual(reopened.circleID, second)
+        XCTAssertEqual(reopened.records.count, 201)
+        XCTAssertTrue(reopened.records.allSatisfy { $0.circle_id == second })
+        XCTAssertEqual(reopened.records.last?.title, "Fictional entry 1")
+
+        let otherAccount = CloudClient(config: config, network: network,
+            initialSession: session(for: OfflineRegressionProtocol.newSurvivorID), preferences: preferences)
+        try await otherAccount.loadCircles()
+        XCTAssertEqual(otherAccount.circleID, first)
     }
 
     @MainActor func testRefreshClearsRevokedProfileWhileKeepingCircleAccess() async throws {
